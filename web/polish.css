@@ -26,7 +26,7 @@ body {
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
 }
-main.view { flex: 1 0 auto; width: 100%; }
+main.view { flex: 1 0 auto; width: 100%; align-content: start; }
 ::selection { background: color-mix(in srgb, var(--brand-a) 25%, transparent); }
 
 /* ---------- заставка ---------- */
