@@ -45,19 +45,31 @@ APPS = [  # дней назад, компания, вакансия, тип, с�
     (20, "Winline", "Младший продуктовый аналитик", "Работа", "skipped", "", None),
 ]
 
-VACANCIES = [  # компания, вакансия, источник, мета, оценка, из моего списка
-    ("Яндекс", "Менеджер продукта ИИ-компаньона", "Яндекс", "Москва · гибрид", 30, 1),
-    ("Okkam", "Стажёр / менеджер проектов (IT, B2B)", "hh.ru", "без опыта · Москва", 46, 0),
-    ("ОТП Банк", "Стажёр — продакт-менеджер", "hh.ru", "без опыта · Москва", 36, 1),
-    ("Авито", "Продакт-менеджер команды Авито Соседи", "Авито", "Москва", 25, 1),
-    ("Winline", "Младший продуктовый аналитик", "Winline", "1–3 года · Москва", 33, 1),
-    ("VK", "Менеджер продукта B2B ИИ-агенты", "VK", "Москва · гибрид", 30, 1),
-    ("МегаФон", "Product Manager на продукт «Лидогенерация»", "МегаФон", "удалённо", 25, 1),
-    ("Т-Банк", "ML-продакт-менеджер", "Т-Банк", "Москва", 30, 1),
-    ("Playrix", "Junior Project Manager", "Playrix", "удалённо", 30, 1),
-    ("Crezu", "Junior+ Product Manager — эксперименты и монетизация", "hh.ru", "1–3 года · удалённо", 33, 0),
-    ("Higgsfield", "Product Manager (Product Growth)", "Higgsfield", "Almaty / remote", 25, 1),
-    ("МТС", "Стажёр Data Analyst [МТС Web Services]", "МТС", "без опыта · Москва", 30, 1),
+VACANCIES = [  # компания, вакансия, источник, мета, fit, из моего списка, корзина, почему, флаги, сайт компании
+    ("Яндекс", "Менеджер продукта ИИ-компаньона", "Яндекс", "Москва · гибрид · 1–3 года", 92, 1, "fit",
+     "Целевая роль в AI-продукте: гипотезы, A/B и метрики удержания — ровно ваш опыт со стажировки.", [], 1),
+    ("Авито", "Продакт-менеджер команды Авито Соседи", "Авито", "Москва · 1–3 года", 88, 1, "fit",
+     "B2C-маркетплейс, эксперименты и интервью с пользователями — сильное совпадение.", [], 1),
+    ("Т-Банк", "Младший продакт-менеджер (ИИ-ассистенты)", "Т-Банк", "Москва · без опыта", 86, 1, "fit",
+     "Junior-позиция в финтехе, LLM-продукт, ждут аналитический бэкграунд.", [], 1),
+    ("VK", "Менеджер продукта B2B ИИ-агенты", "VK", "Москва · гибрид", 81, 1, "fit",
+     "Продукт на LLM, B2B; грейд на грани — просят 1–2 года.", ["опыт от 1 года"], 1),
+    ("Ozon", "Junior Product Manager — поиск", "hh.ru", "Москва · 1–3 года", 78, 0, "fit",
+     "Продукт с метриками и A/B, большая аудитория.", [], 0),
+    ("Playrix", "Junior Project Manager", "Playrix", "удалённо", 74, 1, "fit",
+     "IT-проекты в геймдеве, удалёнка подходит.", ["геймдев"], 1),
+    ("Okkam", "Стажёр — менеджер проектов (IT, B2B)", "hh.ru", "без опыта · Москва", 71, 0, "fit",
+     "Стажировка в IT-проектах, старт без опыта.", ["стажировка"], 0),
+    ("Crezu", "Junior+ Product Manager — эксперименты и монетизация", "hh.ru", "1–3 года · удалённо", 64, 0, "maybe",
+     "Продукт и эксперименты, но домен — микрокредиты.", ["финансовые микрозаймы"], 0),
+    ("МТС", "Продуктовый аналитик [МТС Web Services]", "МТС", "Москва", 58, 1, "maybe",
+     "Аналитика продукта — роль из «возможно».", [], 1),
+    ("Higgsfield", "Product Manager (Product Growth)", "Higgsfield", "Алматы / удалённо", 55, 1, "maybe",
+     "Growth-продукт, но требуют 3+ года.", ["опыт от 3 лет"], 1),
+    ("Пример Строй", "Менеджер продукта (стройматериалы)", "hh.ru", "Москва", 18, 0, "no",
+     "«Продукт» в смысле товара — не IT.", ["не IT-домен"], 0),
+    ("Пример Банк", "Senior Product Owner", "hh.ru", "Москва · 6+ лет", 22, 0, "no",
+     "Senior, обязательный опыт от 6 лет.", ["senior"], 0),
 ]
 
 
@@ -108,12 +120,69 @@ VACANCY_TEXT = """Менеджер продукта ИИ-компаньона
 Гибридный формат, сильную команду, ДМС с первого дня"""
 
 
+DESCRIPTIONS = {
+    "Продакт-менеджер команды Авито Соседи": """Продакт-менеджер команды Авито Соседи
+Чем предстоит заниматься
+Развивать сервис объявлений между соседями: от исследований до запуска
+Формулировать гипотезы, проверять их в A/B-тестах и считать эффект
+Работать с дизайнером, аналитиком и командой разработки
+Мы ждём
+Опыт в продукте или продуктовой аналитике от 1 года
+SQL и понимание продуктовых метрик
+Умение говорить с пользователями""",
+    "Младший продакт-менеджер (ИИ-ассистенты)": """Младший продакт-менеджер (ИИ-ассистенты)
+Задачи
+Запускать сценарии ИИ-ассистента в мобильном банке
+Следить за качеством ответов модели и метриками удовлетворённости
+Собирать обратную связь и приоритизировать бэклог
+Требования
+Аналитический склад ума, SQL
+Интерес к LLM и умение формулировать требования к ним""",
+}
+
+FACTS = [  # тема, заголовок, текст, цифры, теги, статус, заметка
+    ("experience", "Онбординг: +12 % к конверсии", "Перезапустила онбординг новых покупателей: +12 % конверсии в первую покупку за 6 недель.",
+     ["+12 %", "6 недель"], ["онбординг", "A/B-тесты", "B2C", "конверсия"], "confirmed", ""),
+    ("experience", "Дашборд удержания", "Собрала дашборд retention в SQL и Metabase — по нему продуктовая команда принимает решения.",
+     [], ["SQL", "Metabase", "retention", "метрики"], "confirmed", ""),
+    ("project", "Интервью с пользователями", "Провела 15 глубинных интервью и собрала бэклог из 30 гипотез.",
+     ["15 интервью", "30 гипотез"], ["CustDev", "интервью", "discovery", "гипотезы"], "confirmed", ""),
+    ("achievement", "Кейс-чемпионат по аналитике", "Финалистка кейс-чемпионата по продуктовой аналитике (2024).",
+     [], ["кейс-чемпионат", "аналитика"], "confirmed", ""),
+    ("skill", "Python для анализа", "Python (pandas) — считаю когорты и чищу данные для дашбордов.",
+     [], ["Python", "pandas", "когорты"], "confirmed", ""),
+    ("motivation", "Почему продукт", "Хочу отвечать за метрики продукта целиком — от гипотезы до эффекта на большой аудитории.",
+     [], ["мотивация"], "confirmed", ""),
+    ("skill", "Промпт-инжиниринг", "Пишу промпты и собираю простых LLM-ассистентов для своих задач.",
+     [], ["LLM", "AI", "промпты"], "legend", "Готовьтесь показать пример промпта и что он решал."),
+    ("experience", "«Руководила командой»", "Не говорить, что руководила командой: на стажировке у меня не было подчинённых.",
+     ["руководила командой"], ["команда"], "never", "Правильно: «координировала дизайнера и аналитика по задаче онбординга»."),
+    ("project", "Pet-проект: бот для заметок", "Сделала Telegram-бота для заметок.",
+     [], ["Telegram", "pet-проект"], "ask", "Сколько пользователей у бота и что он умеет? Есть ли ссылка?"),
+]
+INBOX = [
+    ("skill", "Figma на уровне прототипов", "Собираю кликабельные прототипы в Figma для проверки сценариев с пользователями.",
+     ["Figma", "прототипы"]),
+    ("experience", "Метрики качества поиска", "Предложила метрику «доля пустых выдач» и снизила её на 8 % с командой поиска.",
+     ["поиск", "метрики"]),
+]
+ATS = {"score": 86, "summary": "Проверка резюме: 86/100: ключевые слова вакансии покрыты, цифры согласованы.",
+       "issues": [{"kind": "keyword", "severity": "medium", "message": "Нет слова «LLM» в навыках", "fix": "Добавьте LLM в группу «Продукт»"}],
+       "coverage": {"percent": 86, "found": ["A/B-тесты", "SQL", "метрики"], "missing": ["LLM"]}}
+
+
 def run():
+    """Демо пересобирается при каждом запуске, чтобы даты были свежими."""
+    if db.DB_PATH.exists() and "demo" in str(db.DATA):
+        db.DB_PATH.unlink()
     db.init()
-    if db.one("SELECT id FROM applications LIMIT 1"):
-        return
+    from . import kb
+    kb.init()
+    db.kv_set("migrated_v2", {"at": db.now(), "demo": True})
     db.kv_set("profile", PROFILE)
     db.kv_set("auto_crawl", {"enabled": False, "hours": 6})
+    db.kv_set("search_profile", {"candidate": "Анна, Москва. Стажёр продакт-менеджера в маркетплейсе: онбординг +12 % к конверсии, "
+              "дашборд retention в SQL и Metabase, 15 интервью с пользователями. Бакалавр прикладной информатики, английский B2."})
     db.kv_set("master_resume", rm.normalize(MASTER))
     asyncio.run(resumes.html_to_pdf(RESUME_HTML, "Резюме_Петрова_Анна_общее.pdf"))
     main = db.run("INSERT INTO resumes(name,kind,file,text,html,is_main,created_at) VALUES(?,?,?,?,?,1,?)",
@@ -134,15 +203,38 @@ def run():
                (co, role, track, st, "https://example.com/vacancy", rname, rid, 1, letter,
                 "" if st == "ready" else d, d, nxt, (today + timedelta(days=due)).isoformat() if due is not None else "",
                 json.dumps(hist, ensure_ascii=False), db.now(), db.now()))
-    for i, (co, title, src, meta, score, watch) in enumerate(VACANCIES):
-        ts = (today - timedelta(days=0 if i < 7 else 1)).isoformat() + "T09:00:00"
-        db.run("INSERT INTO vacancies(source,company,title,url,meta,score,watch,state,found_at,last_seen) VALUES(?,?,?,?,?,?,?,?,?,?)",
-               (src, co, title, f"https://example.com/vacancy/{i}", meta, score, watch, "new", ts, ts))
+    for i, (co, title, src, meta, fit, watch, bucket, why, flags, site) in enumerate(VACANCIES):
+        ts = (today - timedelta(days=0 if i < 6 else 1)).isoformat() + "T09:00:00"
+        url = f"https://example.com/vacancy/{i}"
+        vid = db.run("""INSERT INTO vacancies(source,company,brand,title,url,meta,score,fit,bucket,fit_reason,fit_flags,scored_with,
+                        scored_at,watch,state,found_at,last_seen,apply_url,description) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     (src, co, co, title, url, meta, fit, fit, bucket, why, json.dumps(flags, ensure_ascii=False), "desc", ts,
+                      watch, "new", ts, ts, url if site else "", DESCRIPTIONS.get(title, "")))
+        db.run("INSERT INTO postings(vacancy_id,source,url,title,company,is_company_site,found_at,last_seen) VALUES(?,?,?,?,?,?,?,?)",
+               (vid, src, url, title, co, site, ts, ts))
     vid = db.one("SELECT id FROM vacancies WHERE title LIKE 'Менеджер продукта ИИ-компаньона%'")["id"]
     db.run("UPDATE vacancies SET description=? WHERE id=?", (VACANCY_TEXT, vid))
-    db.run("""INSERT INTO drafts(vacancy_id,version,resume,letter,letter_short,match,changes,model,created_at)
-              VALUES(?,?,?,?,?,?,?,?,?)""", (vid, 1, json.dumps(rm.normalize(DRAFT["resume"]), ensure_ascii=False), DRAFT["letter"],
-              DRAFT["letter_short"], json.dumps(DRAFT["match"], ensure_ascii=False), DRAFT["changes"], "sonnet", db.now()))
+    for title, ver in (("Менеджер продукта ИИ-компаньона", 1), ("Продакт-менеджер команды Авито Соседи", 1),
+                       ("Младший продакт-менеджер (ИИ-ассистенты)", 1)):
+        v = db.one("SELECT id, company FROM vacancies WHERE title=?", (title,))
+        letter = DRAFT["letter"].replace("менеджера продукта ИИ-компаньона", "«" + title + "»")
+        db.run("""INSERT INTO drafts(vacancy_id,version,resume,letter,letter_short,match,changes,model,ats,kind,created_at)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (v["id"], ver, json.dumps(rm.normalize(DRAFT["resume"]), ensure_ascii=False), letter,
+                  DRAFT["letter_short"], json.dumps(DRAFT["match"], ensure_ascii=False), DRAFT["changes"], "sonnet",
+                  json.dumps(ATS, ensure_ascii=False), "full", db.now()))
+    for t, title, text, nums, tags, st, note in FACTS:
+        kb.save_fact({"topic": t, "title": title, "text": text, "short": text[:120], "numbers": nums, "tags": tags,
+                      "status": st, "interview_note": note}, "manual", "demo")
+    for t, title, text, tags in INBOX:
+        kb.save_fact({"topic": t, "title": title, "text": text, "short": text[:120], "tags": tags, "status": "inbox"}, "thread", "demo")
+    kb.add_style("Начинать ответ с вывода, 3–4 предложения", "do", "", "thread", "demo", active=0)
+    kb.add_answer("Почему вы хотите работать у нас?", "Хочу отвечать за метрики продукта на большой аудитории: на стажировке "
+                  "довела онбординг до +12 % к конверсии и хочу масштабировать такой подход.", "Авито", "Анкета на сайте",
+                  "thread", "demo", approved=False)
+    for task, mdl, tin, tout, cost in (("tailor", "sonnet", 41000, 6200, 0.22), ("analyze", "haiku", 18000, 2100, 0.03),
+                                       ("questions", "haiku", 9000, 900, 0.01), ("tailor", "sonnet", 39000, 5800, 0.2)):
+        db.run("INSERT INTO ai_usage(at,task,model,input_tokens,output_tokens,cost_usd) VALUES(?,?,?,?,?,?)",
+               (db.now(), task, mdl, tin, tout, cost))
     db.run("INSERT INTO runs(started_at,finished_at,found,new,log) VALUES(?,?,?,?,?)",
            (db.now(), db.now(), len(VACANCIES), len(VACANCIES), "demo"))
 

@@ -14,6 +14,7 @@ SCHEMA_HINT = """{
   "about": "абзац «О себе»",
   "experience": [
     {"company": "АО «Компания», Город (формат)", "period": "май 2025 – наст. время",
+     "position": "текущая должность отдельной строкой (по ней ATS ищет роль)",
      "subtitle": "строка под компанией: чем занимается компания и ваши должности",
      "projects": [{"name": "Проект – команда N чел.", "bullets": ["**жирный результат**: пояснение"]}],
      "bullets": ["пункты без проекта, если нужны"]}
@@ -86,6 +87,7 @@ p { margin: 0; text-align: justify; }
 .org { font-size: 12pt; font-weight: 700; }
 .period { font-size: 9.5pt; white-space: nowrap; }
 .sub { text-align: justify; }
+.pos { font-weight: 700; font-style: italic; }
 .proj { font-size: 12pt; font-weight: 700; margin: 2pt 0 0 7pt; line-height: 1.15; }
 ul { margin: 1pt 0 0; padding-left: 28pt; }
 li { text-align: justify; margin: 0; }
@@ -120,6 +122,8 @@ def render(d, standalone=True):
         o.append("<h2>Опыт работы</h2>")
         for j in d["experience"]:
             o.append(f'<div class="row"><span class="org">{esc(j.get("company"))}</span><span class="period">{esc(j.get("period"))}</span></div>')
+            if j.get("position"):
+                o.append(f'<div class="pos">{esc(j["position"])}</div>')
             if j.get("subtitle"):
                 o.append(f'<p class="sub">{rich(j["subtitle"])}</p>')
             for pr in j.get("projects") or []:
@@ -155,7 +159,7 @@ def plain_text(d):
     d = normalize(d)
     lines = [d.get("name", ""), " • ".join(d.get("contacts") or []), d.get("headline", ""), "", d.get("about", "")]
     for j in d["experience"]:
-        lines += ["", f'{j.get("company")} ({j.get("period")})', j.get("subtitle", "")]
+        lines += ["", f'{j.get("company")} ({j.get("period")})', j.get("position", ""), j.get("subtitle", "")]
         for pr in j.get("projects") or []:
             lines.append(pr.get("name", ""))
             lines += [f"- {b}" for b in pr.get("bullets") or []]

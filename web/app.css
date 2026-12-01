@@ -175,3 +175,65 @@ code { font-family: var(--font-mono); font-size: 0.85em; background: var(--surfa
 .ut th, .ut td { text-align: left; padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--line); }
 .ut th { color: var(--muted); font-weight: 500; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
 .f select { width: 100%; border: 1px solid var(--line); background: var(--surface-2); border-radius: 6px; padding: 0.5rem 0.6rem; }
+
+/* v2: корзины ленты, оценка, причина, добавление по ссылке */
+.addurl { margin: 0 0 1rem; }
+.addurl-row { display: flex; gap: 0.5rem; }
+.addurl-row .field-in { flex: 1; min-width: 0; }
+.addurl .hint { color: var(--muted); font-size: 0.8125rem; margin: 0.35rem 0 0; }
+.buckets { display: flex; align-items: center; gap: 0.25rem; flex-wrap: wrap; margin: 0 0 0.75rem; }
+.buckets [role=tab] { border: 0; background: transparent; padding: 0.45rem 0.8rem; border-radius: 8px; color: var(--muted); font-weight: 500; }
+.buckets [role=tab][aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+.buckets .n { font-family: var(--font-mono); font-size: 0.78rem; }
+.buckets .sp { flex: 1; }
+.score { font-family: var(--font-mono); font-size: 0.75rem; font-weight: 600; border-radius: 6px; padding: 0.05rem 0.4rem; white-space: nowrap; background: var(--line); color: var(--muted); }
+.score.hi { background: var(--s-offer-bg); color: var(--s-offer-fg); }
+.score.mid { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--ink); }
+.vrow .why { color: var(--ink); opacity: .8; font-size: 0.8125rem; margin-top: 0.3rem; line-height: 1.35; }
+.vrow .flags { color: var(--s-rejected-fg, #a33); font-size: 0.78rem; margin-top: 0.2rem; }
+.vrow .site { color: var(--s-offer-fg); font-size: 0.75rem; }
+.reasons { display: flex; flex-wrap: wrap; gap: 0.3rem; grid-column: 1 / -1; padding-top: 0.25rem; }
+.reasons .lbl { width: 100%; margin: 0; }
+.vs-meta a { color: inherit; }
+.vs-fit { margin-top: 0.35rem; font-size: 0.8125rem; color: var(--ink); }
+.vs-fit .flags { color: var(--s-rejected-fg, #a33); }
+.vs-ats { font-size: 0.8125rem; margin: 0 0 0.5rem; line-height: 1.4; }
+.vs-ats ul { margin: 0.25rem 0 0; padding-left: 1.1rem; }
+.vs-ats .hint { color: var(--muted); }
+
+/* «Сегодня» */
+.tlist { display: grid; gap: 0.75rem; }
+.tcard { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 1rem 1.1rem; display: grid; gap: 0.35rem; }
+.tcard.ready { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.tcard.sent { opacity: .55; }
+.tcard .th { font-family: var(--font-display); font-size: 1.05rem; display: flex; gap: 0.5rem; align-items: baseline; }
+.tcard .vm { color: var(--muted); font-size: 0.8125rem; display: flex; flex-wrap: wrap; gap: 0.2rem 0.75rem; align-items: baseline; }
+.tcard .vc { color: var(--ink); font-weight: 600; }
+.tcard .site { color: var(--s-offer-fg); }
+.tcard .why { font-size: 0.875rem; }
+.tcard .flags { color: var(--s-rejected-fg, #a33); font-size: 0.8rem; }
+.tletter summary { cursor: pointer; color: var(--muted); font-size: 0.8125rem; }
+.tletter p { font-size: 0.875rem; margin: 0.4rem 0 0; white-space: normal; }
+.tcard .ta { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin-top: 0.35rem; }
+.tcard .reasons { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+
+/* «Обо мне» */
+#v-kb .card { margin-bottom: 1rem; }
+.kbf { border-top: 1px solid var(--line); padding: 0.7rem 0; display: grid; gap: 0.35rem; }
+.kbf:first-child { border-top: 0; }
+.kbt { font-size: 0.9rem; }
+.kbf .kbtext { width: 100%; font: inherit; font-size: 0.875rem; resize: vertical; }
+.kbf .hint { color: var(--muted); font-size: 0.8125rem; }
+.kbf .ta { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+#kb-seg { margin-bottom: 0.5rem; }
+#kq-box { margin-top: 0.6rem; display: grid; gap: 0.5rem; }
+
+/* письмо без резюме */
+.vs-actions-row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+.vs-letter { padding: 0.5rem 0; display: grid; gap: 0.75rem; }
+.skm { border: 0; padding: 0; margin: 0; display: grid; gap: 0.35rem; }
+.skm legend { padding: 0; margin-bottom: 0.25rem; }
+.vs-letter-out { display: grid; gap: 0.5rem; }
+.vs-letter-out textarea { width: 100%; font: inherit; font-size: 0.9rem; resize: vertical; }
+.vs-warn { background: color-mix(in srgb, #d9a400 14%, var(--surface)); border-radius: 8px; padding: 0.5rem 0.7rem; font-size: 0.8125rem; line-height: 1.4; }
+.qa-q { font-size: 0.875rem; margin-bottom: 0.25rem; }

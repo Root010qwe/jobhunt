@@ -6,17 +6,24 @@
  h1{font-size:15px;margin:0}
  .st{color:#5B675F}
  button{all:unset;cursor:pointer;text-align:center;padding:8px 10px;border-radius:8px;border:1px solid #D8DED9;background:#fff;font-weight:500}
- button.p{background:#2F45C5;color:#fff;border-color:#2F45C5}
+ button.p{background:linear-gradient(135deg,#3F63E0,#1E9AA5);color:#fff;border-color:transparent;transition:box-shadow .2s,transform .1s}
+ button.p:hover{box-shadow:0 4px 14px rgba(63,99,224,.35)}
+ button:active{transform:scale(.97)}
+ h1{display:flex;align-items:center;gap:8px}
+ h1 svg{width:22px;height:22px;border-radius:6px}
+ .ft{display:flex;justify-content:space-between;align-items:center;color:#5B675F;font-size:11px;border-top:1px solid #D8DED9;padding-top:8px}
+ .ft b{background:linear-gradient(135deg,#3F63E0,#1E9AA5);-webkit-background-clip:text;color:transparent}
  a{color:#2F45C5}
  .app{background:#fff;border:1px solid #D8DED9;border-radius:8px;padding:8px 10px}
 </style></head>
 <body><div class="w">
- <h1>JobHunt <span id="ver" style="font-weight:400;color:#5B675F;font-size:12px"></span></h1>
+ <h1><svg viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3F63E0"/><stop offset="1" stop-color="#1E9AA5"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#g)"/><circle cx="16" cy="16" r="9" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="2"/><circle cx="16" cy="16" r="4.5" fill="none" stroke="#fff" stroke-width="2"/><circle cx="16" cy="16" r="1.6" fill="#fff"/></svg>JobHunt <span id="ver" style="font-weight:400;color:#5B675F;font-size:12px"></span></h1>
  <div class="st" id="st">Проверяю связь с JobHunt…</div>
  <div class="app" id="app" hidden></div>
+ <button class="p" id="add">Добавить вакансию в JobHunt</button>
  <button class="p" id="fill">Заполнить форму на этой странице</button>
  <button class="p" id="answer">Ответить на вопросы работодателя</button>
  <button id="force">Перезаписать уже заполненные поля</button>
  <button id="mark">Отметить «Подано» в трекере</button>
- <a href="http://localhost:8765" target="_blank">Открыть дашборд</a>
+ <div class="ft"><a href="http://localhost:8765" target="_blank">Открыть дашборд</a><span>by <b>gonov</b></span></div>
 </div><script src="popup.js"></script></body></html>

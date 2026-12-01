@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from fastapi.responses import HTMLResponse
 
-from . import ai, crawler, db, resume_model as rm, resumes, seed
+from . import ai, crawler, db, fit, jobs, migrate, resume_model as rm, resumes, seed
 
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 WEB = db.ROOT / "web"
@@ -23,6 +23,8 @@ APP_FIELDS = ["company", "role", "track", "status", "link", "resume", "resume_id
               "prep_date", "applied_date", "next", "next_at", "notes", "vacancy_id"]
 
 app = FastAPI(title="JobHunt")
+from . import kb_api  # noqa: E402 — база знаний о кандидате: /api/kb
+app.include_router(kb_api.router)
 # расширение браузера ходит с любых сайтов вакансий — API только на localhost
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
@@ -99,15 +101,28 @@ def delete_app(aid: int):
 
 # ---------- вакансии от бота ----------
 @app.get("/api/vacancies")
-def list_vacancies(state: str = "new", q: str = "", watch: int = 0, source: str = "", company: str = "", days: int = 0):
-    sql = "SELECT * FROM vacancies WHERE 1=1"
+def list_vacancies(state: str = "new", q: str = "", watch: int = 0, source: str = "", company: str = "", days: int = 0,
+                   bucket: str = "", role: str = ""):
+    sql = ("SELECT v.*, (SELECT count(*) FROM postings p WHERE p.vacancy_id=v.id) n_links FROM vacancies v WHERE 1=1")
     args = []
-    if state != "all":
+    if state == "active":
+        sql += " AND state IN ('new','saved','seen')"
+    elif state != "all":
         sql += " AND state=?"
         args.append(state)
+    if bucket == "unscored":
+        sql += " AND (bucket='' OR bucket IS NULL)"
+    elif bucket:
+        sql += " AND bucket=?"
+        args.append(bucket)
+    if role:
+        sql += " AND role_kind=?"
+        args.append(role)
     if watch:
         sql += " AND watch=1"
-    if source:
+    if source == "site":
+        sql += " AND apply_url!=''"
+    elif source:
         sql += " AND source=?"
         args.append(source)
     if company:
@@ -119,7 +134,7 @@ def list_vacancies(state: str = "new", q: str = "", watch: int = 0, source: str 
     if q:
         sql += " AND (ulower(title) LIKE ? OR ulower(company) LIKE ? OR ulower(brand) LIKE ? OR ulower(meta) LIKE ?)"
         args += [f"%{q.lower()}%"] * 4
-    sql += " ORDER BY substr(found_at,1,10) DESC, score DESC, id DESC LIMIT 600"
+    sql += " ORDER BY COALESCE(fit,-1) DESC, substr(found_at,1,10) DESC, id DESC LIMIT 600"
     return db.q(sql, args)
 
 
@@ -127,8 +142,10 @@ def list_vacancies(state: str = "new", q: str = "", watch: int = 0, source: str 
 def vacancy_stats():
     return {
         "states": {r["state"]: r["n"] for r in db.q("SELECT state, count(*) n FROM vacancies GROUP BY state")},
+        "buckets": {(r["bucket"] or "unscored"): r["n"] for r in db.q("SELECT bucket, count(*) n FROM vacancies WHERE state='new' GROUP BY bucket")},
+        "scoring": score_state,
         "sources": db.q("SELECT source, count(*) n FROM vacancies WHERE state='new' GROUP BY source ORDER BY n DESC"),
-        "companies": db.q("SELECT brand, count(*) n FROM vacancies WHERE state IN ('new','saved') AND brand!='' GROUP BY brand ORDER BY n DESC, brand"),
+        "companies": db.q("SELECT brand, count(*) n FROM vacancies WHERE state IN ('new','saved') AND bucket IN ('fit','maybe') AND brand!='' GROUP BY brand ORDER BY n DESC, brand"),
         "today": db.one("SELECT count(*) n FROM vacancies WHERE found_at>=?", (today(),))["n"],
         "last_run": db.one("SELECT * FROM runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1"),
         "running": crawl_state["running"],
@@ -140,7 +157,113 @@ async def patch_vacancy(vid: int, req: Request):
     d = await req.json()
     if d.get("state") in ("new", "seen", "hidden", "saved", "applied"):
         db.run("UPDATE vacancies SET state=? WHERE id=?", (d["state"], vid))
+        if d["state"] == "hidden":
+            fit.feedback(vid, "no", (d.get("reason") or "").strip())
+        elif d["state"] == "new":
+            db.run("DELETE FROM feedback WHERE vacancy_id=? AND id=(SELECT max(id) FROM feedback WHERE vacancy_id=?)", (vid, vid))
+    if d.get("bucket") in ("fit", "maybe", "no"):  # ручная правка оценки — тоже сигнал фильтру
+        db.run("UPDATE vacancies SET bucket=? WHERE id=?", (d["bucket"], vid))
+        fit.feedback(vid, "yes" if d["bucket"] == "fit" else "no", d.get("reason", ""))
     return db.one("SELECT * FROM vacancies WHERE id=?", (vid,))
+
+
+@app.get("/api/feedback/reasons")
+def feedback_reasons():
+    return {"reasons": fit.REASONS, "suggest": fit.suggest_rules()}
+
+
+score_state = {"running": False, "done": 0, "total": 0, "result": None}
+
+
+def _score_all(with_desc=False):
+    score_state.update(running=True, done=0, total=0, result=None)
+    try:
+        cut = fit.apply_rules()
+        res = fit.score(with_desc=with_desc, progress=lambda d, t: score_state.update(done=d, total=t))
+        score_state["result"] = {**res, "rules_cut": cut}
+    except Exception as e:  # noqa: BLE001
+        score_state["result"] = {"error": str(e)[:200]}
+    finally:
+        score_state["running"] = False
+
+
+@app.post("/api/score")
+async def start_score(req: Request):
+    """Оценить все неоценённые вакансии (правила + модель)."""
+    d = await req.json() if (await req.body()) else {}
+    if not score_state["running"]:
+        asyncio.create_task(asyncio.to_thread(_score_all, bool(d.get("with_desc"))))
+    return score_state
+
+
+@app.get("/api/score")
+def get_score():
+    return score_state
+
+
+async def _enrich_task(limit):
+    from . import enrich
+    score_state.update(running=True, done=0, total=0, result=None, stage="enrich")
+    try:
+        score_state["result"] = await enrich.run(limit=limit)
+    except Exception as e:  # noqa: BLE001
+        score_state["result"] = {"error": str(e)[:200]}
+    finally:
+        score_state.update(running=False, stage="")
+
+
+@app.post("/api/enrich")
+async def start_enrich(req: Request):
+    """Дочитать тексты лучших вакансий и переоценить по тексту."""
+    d = await req.json() if (await req.body()) else {}
+    if not score_state["running"]:
+        asyncio.create_task(_enrich_task(int(d.get("limit") or 80)))
+    return score_state
+
+
+@app.post("/api/vacancies/add")
+async def add_vacancy(req: Request):
+    """Вакансия по ссылке (из дашборда или расширения): склеивается с уже известной или заводится новая."""
+    d = await req.json()
+    url = (d.get("url") or "").strip()
+    if not url.startswith("http"):
+        raise HTTPException(400, "Нужна ссылка на страницу вакансии")
+    vid = jobs.vacancy_for_url(url)
+    title, company, text = d.get("title", ""), d.get("company", ""), d.get("text", "")
+    if not vid or not text:
+        if not text:
+            try:
+                fv = await crawler.fetch_vacancy(url)
+                text, title = fv["text"], title or fv["title"]
+            except Exception as e:  # noqa: BLE001
+                if not vid and not title:
+                    raise HTTPException(502, "Не удалось открыть страницу: " + str(e).splitlines()[0][:150])
+        title = re.sub(r"\s*[|—–-]\s*(вакансия|работа|карьера|career|jobs?).*$", "", title or "", flags=re.I).strip() or "Вакансия"
+        company = company or jobs.brand_by_domain(url)
+        if not vid:
+            vid, _ = jobs.upsert({"source": "вручную", "url": url, "title": title, "company": company, "description": text[:15000],
+                                  "watch": 1, "state": "new"})
+        else:
+            jobs.add_posting(vid, url, "вручную", title, company)
+    v = db.one("SELECT * FROM vacancies WHERE id=?", (vid,))
+    if text and not v["description"]:
+        db.run("UPDATE vacancies SET description=? WHERE id=?", (text[:15000], vid))
+    if not v["bucket"]:
+        await asyncio.to_thread(fit.score, [vid], True)
+    a = jobs.app_for_vacancy(vid)
+    return {"vacancy": db.one("SELECT v.*, (SELECT count(*) FROM postings p WHERE p.vacancy_id=v.id) n_links FROM vacancies v WHERE id=?", (vid,)),
+            "existing": bool(v and v["found_at"] < db.now()[:16]),
+            "app": app_row(a) if a else None}
+
+
+@app.post("/api/vacancies/{vid}/merge")
+async def merge_vacancy(vid: int, req: Request):
+    """Ручная склейка: эта вакансия и другая — одна и та же."""
+    d = await req.json()
+    other = int(d["other"])
+    keep, drop = (vid, other) if d.get("keep", "this") == "this" else (other, vid)
+    jobs.merge(keep, drop)
+    return db.one("SELECT * FROM vacancies WHERE id=?", (keep,))
 
 
 @app.post("/api/vacancies/{vid}/apply")
@@ -149,30 +272,23 @@ async def apply_vacancy(vid: int, req: Request):
     v = db.one("SELECT * FROM vacancies WHERE id=?", (vid,))
     if not v:
         raise HTTPException(404, "Вакансия не найдена")
-    ex = db.one("SELECT id FROM applications WHERE vacancy_id=? OR link=?", (vid, v["url"]))
-    if ex:
-        return get_app(ex["id"])
-    prof = db.kv_get("profile", {})
-    main = resumes.main_resume()
-    track = "Стажировка" if re.search(r"стаж|intern|trainee", v["title"], re.I) else "Работа"
-    aid = db.run("""INSERT INTO applications(company,role,track,status,link,resume,resume_id,cover,cover_text,prep_date,history,vacancy_id,created_at,updated_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                 (v["company"], v["title"], track, "ready", v["url"], main["name"] if main else "", main["id"] if main else None,
-                  1, ai.template_letter(prof, v["company"], v["title"]), today(),
-                  json.dumps([{"s": "ready", "at": today()}]), vid, db.now(), db.now()))
-    db.run("UPDATE vacancies SET state='saved' WHERE id=?", (vid,))
-    return get_app(aid)
+    return get_app(_new_app_from_vacancy(v, db.kv_get("profile", {}), resumes.main_resume()))
+
+
+def best_link(v):
+    """Куда идти откликаться: сайт компании, если знаем, иначе исходная ссылка."""
+    return v.get("apply_url") or v["url"]
 
 
 def _new_app_from_vacancy(v, prof, main):
-    ex = db.one("SELECT id FROM applications WHERE vacancy_id=? OR link=?", (v["id"], v["url"]))
+    ex = jobs.app_for_vacancy(v["id"])
     if ex:
         return ex["id"]
     track = "Стажировка" if re.search(r"стаж|intern|trainee", v["title"], re.I) else "Работа"
     aid = db.run("""INSERT INTO applications(company,role,track,status,link,resume,resume_id,cover,cover_text,prep_date,history,vacancy_id,created_at,updated_at)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                 (v["company"], v["title"], track, "ready", v["url"], main["name"] if main else "", main["id"] if main else None,
-                  1, ai.template_letter(prof, v["company"], v["title"]), today(),
+                 (v.get("brand") or v["company"], v["title"], track, "ready", best_link(v), main["name"] if main else "", main["id"] if main else None,
+                  1, ai.template_letter(prof, v.get("brand") or v["company"], v["title"]), today(),
                   json.dumps([{"s": "ready", "at": today()}]), v["id"], db.now(), db.now()))
     db.run("UPDATE vacancies SET state='saved' WHERE id=?", (v["id"],))
     return aid
@@ -386,6 +502,9 @@ async def ensure_description(vid, refresh=False):
 def draft_row(d):
     d = dict(d)
     d["resume"] = json.loads(d["resume"] or "{}")
+    d["ats"] = json.loads(d.get("ats") or "{}") if (d.get("ats") or "").startswith("{") else {}
+    d.pop("plan", None)
+    d["skills"] = json.loads(d.get("skills") or "{}") if (d.get("skills") or "").startswith("{") else {}
     d["match"] = json.loads(d["match"] or "[]")
     return d
 
@@ -393,8 +512,10 @@ def draft_row(d):
 @app.get("/api/vacancies/{vid}/detail")
 async def vacancy_detail(vid: int, refresh: int = 0):
     v = await ensure_description(vid, bool(refresh))
-    drafts = [draft_row(d) for d in db.q("SELECT * FROM drafts WHERE vacancy_id=? ORDER BY version DESC", (vid,))]
-    app_ = db.one("SELECT * FROM applications WHERE vacancy_id=? OR link=?", (vid, v["url"]))
+    drafts = [draft_row(d) for d in db.q("SELECT * FROM drafts WHERE vacancy_id=? AND kind='full' ORDER BY version DESC", (vid,))]
+    app_ = jobs.app_for_vacancy(vid)
+    v["postings"] = db.q("SELECT source, url, is_company_site, found_at FROM postings WHERE vacancy_id=? ORDER BY is_company_site DESC, id", (vid,))
+    v["fit_flags"] = json.loads(v.get("fit_flags") or "[]") if (v.get("fit_flags") or "").startswith("[") else []
     v["analysis"] = json.loads(v.get("analysis") or "[]")
     v["answers"] = json.loads(v.get("answers") or "{}")
     return {"vacancy": v, "drafts": drafts, "app": app_row(app_) if app_ else None}
@@ -408,11 +529,10 @@ def app_vacancy(aid: int):
         return {"vacancy_id": a["vacancy_id"]}
     if not a.get("link"):
         raise HTTPException(400, "У отклика нет ссылки на вакансию")
-    v = db.one("SELECT id FROM vacancies WHERE url=?", (crawler.norm_url(a["link"]),))
-    vid = v["id"] if v else db.run(
-        "INSERT INTO vacancies(source,company,title,url,score,watch,state,found_at,last_seen) VALUES(?,?,?,?,?,?,?,?,?)",
-        ("трекер", a["company"], a["role"], crawler.norm_url(a["link"]), 0, 1,
-         "applied" if a["status"] != "ready" else "saved", db.now(), db.now()))
+    vid = jobs.vacancy_for_url(a["link"])
+    if not vid:
+        vid, _ = jobs.upsert({"source": "трекер", "url": a["link"], "title": a["role"], "company": a["company"], "watch": 1,
+                              "state": "applied" if a["status"] != "ready" else "saved"})
     db.run("UPDATE applications SET vacancy_id=? WHERE id=?", (vid, aid))
     return {"vacancy_id": vid}
 
@@ -429,6 +549,13 @@ def known_facts():
 
 
 def remember_facts(new):
+    try:  # ответы на уточнения — во «Входящие» базы знаний, на подтверждение
+        from . import kb
+        for f in new:
+            if f:
+                kb.ingest_text(f, source="vacancy_answer")
+    except Exception:  # noqa: BLE001
+        pass
     facts = known_facts()
     for f in new:
         if f and f not in facts:
@@ -475,6 +602,74 @@ def reopen_app(aid: int):
     return get_app(aid)
 
 
+def kb_context(text):
+    """Факты и правила стиля из базы знаний (если она подключена), иначе — старые факты."""
+    try:
+        from . import kb
+        sel = kb.select(text, k=15, with_legend=True)
+        lines = sel.get("lines") if isinstance(sel, dict) else sel
+        if isinstance(lines, str):
+            lines = [x[2:] if x.startswith("- ") else x for x in lines.splitlines() if x.strip()]
+        return list(lines or []), kb.style_rules() or ""
+    except Exception:  # noqa: BLE001
+        return [], ""
+
+
+def run_ats(resume, v, letter=""):
+    from . import ats
+    try:
+        skills = json.loads(v.get("key_skills") or "[]") if (v.get("key_skills") or "").startswith("[") else []
+        rep = ats.check(resume, v.get("description") or "", skills, letter)
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)[:200]}
+    try:  # сверка с базой знаний: неканонические цифры, «не говорить», запрещённые фразы
+        from . import kb
+        for p in kb.check_text(rm.plain_text(resume) + "\n" + (letter or "")):
+            rep.setdefault("issues", []).append({"kind": "kb_" + p.get("kind", ""), "severity": "high",
+                                                 "message": p.get("message", ""), "fix": p.get("suggest", "")})
+    except Exception:  # noqa: BLE001
+        pass
+    return rep
+
+
+def letter_style(prof, style=""):
+    """Правила стиля + одобренные письма + как кандидат правил письма + подпись."""
+    sign = ", ".join(x for x in [" ".join(x for x in [prof.get("first_name"), prof.get("last_name")] if x),
+                                   prof.get("phone"), prof.get("telegram")] if x)
+    examples = db.kv_get("letter_examples", []) or []
+    edits = (db.kv_get("letter_edits", []) or [])[-3:]
+    if examples:
+        style += "\nОбразцы писем, которые кандидат одобрил (пиши в этом стиле, не копируй):\n" + "\n---\n".join(e["text"][:900] for e in examples[-3:])
+    if edits:
+        style += "\nКак кандидат правил письма (учти направление правок):\n" + "\n".join(
+            f"БЫЛО: {ai.clip(e['before'], 400)}\nСТАЛО: {ai.clip(e['after'], 400)}" for e in edits)
+    return (style + f"\nПодпись в письме: {sign}.").strip()
+
+
+def tailor_v2(v, prof, request, prev, facts):
+    """Резюме из банка пунктов: модель возвращает только план (что взять, в каком порядке, что переформулировать)."""
+    from . import bank
+    m = master()
+    b = bank.get_bank(m)
+    if not any(len(p.get("variants") or []) > 1 for p in b["points"].values()) and not db.kv_get("resume_bank_variants_tried"):
+        db.kv_set("resume_bank_variants_tried", db.now())  # варианты формулировок — один раз, дальше из кэша
+        try:
+            b = bank.build_bank(m, with_variants=True)
+            db.kv_set(bank.CACHE_KEY, b)
+        except Exception:  # noqa: BLE001
+            pass
+    kb_facts, style = kb_context(v["description"])
+    style = letter_style(prof, style)
+    prev_plan = json.loads(prev["plan"]) if prev and prev.get("plan") else None
+    if prev_plan and request:
+        plan = bank.apply_request(prev_plan, request)
+    else:
+        plan = bank.tailor_plan(b, m, v["description"], v.get("brand") or v["company"], v["title"],
+                                kb_facts or facts, style, request or None, prev_plan)
+    res = rm.normalize(bank.assemble(m, b, plan))
+    return plan, res, run_ats(res, v, plan.get("letter") or "")
+
+
 async def make_draft(vid, request="", from_id=None, answers=None):
     v = await ensure_description(vid)
     if not v["description"]:
@@ -488,19 +683,95 @@ async def make_draft(vid, request="", from_id=None, answers=None):
         answers = json.loads(v.get("answers") or "{}")
     facts = [f"{a['req']}: {a['text']}" for a in (answers.values() if isinstance(answers, dict) else answers) if a.get("has") and a.get("text")]
     remember_facts(facts)
+    all_facts = facts + [f for f in known_facts() if f not in facts]
+    plan, ats_rep, res, out = None, None, None, None
     try:
-        out = await asyncio.to_thread(ai.tailor, master(), v["description"], v["company"], v["title"], prof,
-                                      request or None, json.loads(prev["resume"]) if prev else None, facts + [f for f in known_facts() if f not in facts])
+        plan, res, ats_rep = await asyncio.to_thread(tailor_v2, v, prof, request, prev, all_facts)
+        out = plan
+    except Exception as e:  # noqa: BLE001 — запасной путь: прежняя сборка целиком
+        logging.getLogger("uvicorn").warning("tailor_v2: %s", e)
+        try:
+            out = await asyncio.to_thread(ai.tailor, master(), v["description"], v["company"], v["title"], prof,
+                                          request or None, json.loads(prev["resume"]) if prev else None, all_facts)
+        except (RuntimeError, ValueError) as e2:
+            raise HTTPException(502, str(e2))
+        res = rm.normalize(out.get("resume") or {})
+        ats_rep = run_ats(res, v, out.get("letter") or "")
+    ver = (db.one("SELECT COALESCE(MAX(version),0) m FROM drafts WHERE vacancy_id=?", (vid,))["m"]) + 1
+    letter = (out.get("letter") or "").strip()
+    did = db.run("""INSERT INTO drafts(vacancy_id,version,request,resume,letter,letter_short,match,changes,model,created_at,plan,ats,letter_orig)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 (vid, ver, request or "", json.dumps(res, ensure_ascii=False), letter,
+                  (out.get("letter_short") or "").strip(), json.dumps(out.get("match") or [], ensure_ascii=False),
+                  out.get("changes") or "", ai.model("tailor"), db.now(),
+                  json.dumps(plan, ensure_ascii=False) if plan else "", json.dumps(ats_rep or {}, ensure_ascii=False), letter))
+    return draft_row(db.one("SELECT * FROM drafts WHERE id=?", (did,)))
+
+
+@app.post("/api/vacancies/{vid}/letter")
+async def letter_only_draft(vid: int, req: Request):
+    """Только сопроводительное письмо, без резюме. skills: all — владею всем; analyze — разобрать навыки;
+    data — только по моим данным. answers — ответы на пробелы (для analyze)."""
+    d = await req.json() if (await req.body()) else {}
+    mode = d.get("skills") if d.get("skills") in ai.SKILL_MODES else "data"
+    v = await ensure_description(vid)
+    if not v["description"]:
+        raise HTTPException(502, "Не удалось прочитать текст вакансии: " + v.get("fetch_error", "пустая страница"))
+    prof = db.kv_get("profile", {})
+    reqs = json.loads(v.get("analysis") or "[]") if (v.get("analysis") or "").startswith("[") else []
+    answers = d.get("answers")  # [{req, text}] — ответы кандидата на пробелы
+    if answers:
+        facts_new = [f"{a['req']}: {a['text']}" for a in answers if a.get("text")]
+        remember_facts(facts_new)
+    if mode == "analyze" and not reqs:
+        try:
+            out = await asyncio.to_thread(ai.analyze, master(), v["description"], v["company"], v["title"], known_facts())
+        except (RuntimeError, ValueError) as e:
+            raise HTTPException(502, str(e))
+        reqs = out.get("requirements") or []
+        db.run("UPDATE vacancies SET analysis=? WHERE id=?", (json.dumps(reqs, ensure_ascii=False), vid))
+    if mode == "analyze" and not d.get("skip_questions") and not answers:
+        gaps = [r for r in reqs if r.get("level") in ("partial", "gap") and r.get("question")]
+        if gaps:  # сначала спросим про пробелы, письмо потом
+            return {"needs_answers": [{"req": g["req"], "question": g["question"]} for g in gaps], "requirements": reqs}
+    kb_facts, style = kb_context(v["description"])
+    facts = kb_facts + [f for f in known_facts() if f not in kb_facts]
+    try:
+        out = await asyncio.to_thread(ai.letter_only, master(), v["description"], v.get("brand") or v["company"], v["title"], prof,
+                                      mode, reqs, facts, letter_style(prof, style))
     except (RuntimeError, ValueError) as e:
         raise HTTPException(502, str(e))
-    res = rm.normalize(out.get("resume") or {})
-    ver = (db.one("SELECT COALESCE(MAX(version),0) m FROM drafts WHERE vacancy_id=?", (vid,))["m"]) + 1
-    did = db.run("""INSERT INTO drafts(vacancy_id,version,request,resume,letter,letter_short,match,changes,model,created_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                 (vid, ver, request or "", json.dumps(res, ensure_ascii=False), (out.get("letter") or "").strip(),
-                  (out.get("letter_short") or "").strip(), json.dumps(out.get("match") or [], ensure_ascii=False),
-                  out.get("changes") or "", ai.model("tailor"), db.now()))
+    letter = (out.get("letter") or "").strip()
+    ver = (db.one("SELECT COALESCE(MAX(version),0) m FROM drafts WHERE vacancy_id=? AND kind='letter'", (vid,))["m"]) + 1
+    did = db.run("""INSERT INTO drafts(vacancy_id,version,request,resume,letter,letter_short,match,changes,model,created_at,letter_orig,kind,skills)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 (vid, ver, "", "{}", letter, (out.get("letter_short") or "").strip(), "[]",
+                  "Режим: " + {"all": "владею всем", "analyze": "разбор навыков", "data": "только по данным"}[mode],
+                  ai.model("tailor"), db.now(), letter, "letter", json.dumps({"mode": mode, "claimed": out.get("claimed") or [],
+                                                                            "skipped": out.get("skipped") or []}, ensure_ascii=False)))
     return draft_row(db.one("SELECT * FROM drafts WHERE id=?", (did,)))
+
+
+@app.post("/api/drafts/{did}/letter-to-app")
+def letter_to_app(did: int):
+    """Письмо из режима «только письмо» — в отклик (резюме не трогаем: уйдёт основное или выбранное)."""
+    dr = db.one("SELECT * FROM drafts WHERE id=?", (did,))
+    if not dr:
+        raise HTTPException(404)
+    v = db.one("SELECT * FROM vacancies WHERE id=?", (dr["vacancy_id"],))
+    a = jobs.app_for_vacancy(v["id"])
+    if a and a["status"] != "ready":
+        raise HTTPException(409, "Отклик уже отмечен как отправленный. Если это ошибка — нажмите «Ещё не отправлял».")
+    if not a:
+        a = get_app(_new_app_from_vacancy(v, db.kv_get("profile", {}), resumes.main_resume()))
+        a = db.one("SELECT * FROM applications WHERE id=?", (a["id"],))
+    main = resumes.main_resume()
+    db.run("""UPDATE applications SET cover=1, cover_text=?, cover_short=?, vacancy_id=?, updated_at=?,
+              resume_id=COALESCE(resume_id, ?), resume=CASE WHEN resume_id IS NULL THEN ? ELSE resume END WHERE id=?""",
+           (dr["letter"], dr["letter_short"], v["id"], db.now(),
+            main["id"] if main else None, main["name"] if main else "", a["id"]))
+    db.run("UPDATE vacancies SET state='saved' WHERE id=? AND state IN ('new','seen')", (v["id"],))
+    return get_app(a["id"])
 
 
 @app.post("/api/vacancies/{vid}/draft")
@@ -521,9 +792,15 @@ def draft_html(did: int):
 @app.patch("/api/drafts/{did}")
 async def patch_draft(did: int, req: Request):
     d = await req.json()
+    cur = db.one("SELECT letter, letter_orig FROM drafts WHERE id=?", (did,))
     for k in ("letter", "letter_short"):
         if k in d:
             db.run(f"UPDATE drafts SET {k}=? WHERE id=?", (d[k], did))
+    # правка письма — сигнал о стиле: копим «было → стало»
+    if cur and d.get("letter") and d["letter"].strip() != (cur["letter_orig"] or cur["letter"] or "").strip():
+        edits = db.kv_get("letter_edits", []) or []
+        edits = [e for e in edits if e.get("draft") != did] + [{"draft": did, "before": cur["letter_orig"] or cur["letter"], "after": d["letter"], "at": db.now()}]
+        db.kv_set("letter_edits", edits[-30:])
     return draft_row(db.one("SELECT * FROM drafts WHERE id=?", (did,)))
 
 
@@ -531,9 +808,11 @@ async def approve_draft_core(did):
     dr = db.one("SELECT * FROM drafts WHERE id=?", (did,))
     if not dr:
         raise HTTPException(404)
+    if dr.get("kind") == "letter":
+        raise HTTPException(400, "Это письмо без резюме: нажмите «В отклик», резюме останется основным.")
     v = db.one("SELECT * FROM vacancies WHERE id=?", (dr["vacancy_id"],))
-    sent = db.one("SELECT id FROM applications WHERE (vacancy_id=? OR link=?) AND status!='ready'", (v["id"], v["url"]))
-    if sent:  # сначала проверка, потом PDF и отметка — чтобы версия не числилась выбранной без отклика
+    cur = jobs.app_for_vacancy(v["id"])
+    if cur and cur["status"] != "ready":  # сначала проверка, потом PDF и отметка — чтобы версия не числилась выбранной без отклика
         raise HTTPException(409, "Отклик на эту вакансию отмечен как отправленный. Если это ошибка — нажмите «Ещё не отправлял».")
     prof = db.kv_get("profile", {})
     data = json.loads(dr["resume"])
@@ -541,12 +820,15 @@ async def approve_draft_core(did):
                                   resumes.safe_name(v["company"])[:25], resumes.safe_name(v["title"])[:35]] if x) + f"_v{dr['version']}.pdf"
     doc = rm.render(data)
     await resumes.html_to_pdf(doc, fname)
+    if dr["letter"]:  # одобренное письмо — образец стиля для следующих
+        ex = [e for e in (db.kv_get("letter_examples", []) or []) if e.get("vacancy_id") != v["id"]]
+        db.kv_set("letter_examples", (ex + [{"vacancy_id": v["id"], "role": v["title"], "company": v.get("brand") or v["company"], "text": dr["letter"]}])[-6:])
     rid = dr["resume_id"] or db.run("INSERT INTO resumes(name,kind,file,text,html,vacancy_id,created_at) VALUES(?,?,?,?,?,?,?)",
                                     (Path(fname).stem, "tailored", fname, rm.plain_text(data), doc, v["id"], db.now()))
     db.run("UPDATE resumes SET file=?, text=?, html=? WHERE id=?", (fname, rm.plain_text(data), doc, rid))
     db.run("UPDATE drafts SET approved=(id=?), resume_id=CASE WHEN id=? THEN ? ELSE resume_id END WHERE vacancy_id=?",
            (did, did, rid, v["id"]))
-    a = db.one("SELECT * FROM applications WHERE vacancy_id=? OR link=?", (v["id"], v["url"]))
+    a = jobs.app_for_vacancy(v["id"])
     track = "Стажировка" if re.search(r"стаж|intern|trainee", v["title"], re.I) else "Работа"
     if a:
         db.run("""UPDATE applications SET resume=?, resume_id=?, cover=1, cover_text=?, cover_short=?, vacancy_id=?,
@@ -556,7 +838,7 @@ async def approve_draft_core(did):
     else:
         aid = db.run("""INSERT INTO applications(company,role,track,status,link,resume,resume_id,cover,cover_text,cover_short,prep_date,history,vacancy_id,created_at,updated_at)
                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                     (v["company"], v["title"], track, "ready", v["url"], Path(fname).stem, rid, 1, dr["letter"], dr["letter_short"],
+                     (v.get("brand") or v["company"], v["title"], track, "ready", best_link(v), Path(fname).stem, rid, 1, dr["letter"], dr["letter_short"],
                       today(), json.dumps([{"s": "ready", "at": today()}]), v["id"], db.now(), db.now()))
         db.run("UPDATE vacancies SET state='saved' WHERE id=? AND state!='applied'", (v["id"],))
     return get_app(aid)
@@ -566,6 +848,68 @@ async def approve_draft_core(did):
 async def approve_draft(did: int):
     """Эта версия нравится: PDF, отклик «Готово к подаче» с этим резюме и письмом."""
     return await approve_draft_core(did)
+
+
+# ---------- «Сегодня»: готовые пакеты откликов ----------
+prep_state = {"running": False, "done": 0, "total": 0, "error": None}
+
+
+def today_candidates(limit=30):
+    return db.q("""SELECT v.*, (SELECT count(*) FROM postings p WHERE p.vacancy_id=v.id) n_links,
+                   (SELECT max(id) FROM drafts d WHERE d.vacancy_id=v.id) draft_id
+                   FROM vacancies v WHERE v.state IN ('new','saved') AND v.bucket='fit'
+                   AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.vacancy_id=v.id AND a.status NOT IN ('ready'))
+                   ORDER BY (draft_id IS NOT NULL) DESC, v.fit DESC, v.id DESC LIMIT ?""", (limit,))
+
+
+async def prepare_today(n=8):
+    """Для лучших вакансий без черновика — резюме, письмо и ATS-проверка заранее."""
+    if prep_state["running"]:
+        return
+    todo = [v for v in today_candidates(60) if not v["draft_id"] and (v["description"] or "").strip()][:n]
+    prep_state.update(running=True, done=0, total=len(todo), error=None)
+    try:
+        for v in todo:
+            try:
+                await make_draft(v["id"])
+            except Exception as e:  # noqa: BLE001
+                prep_state["error"] = str(getattr(e, "detail", e))[:200]
+                if "limit" in prep_state["error"].lower():
+                    break
+            prep_state["done"] += 1
+    finally:
+        prep_state["running"] = False
+
+
+@app.get("/api/today")
+def today_list():
+    out = []
+    for v in today_candidates(30):
+        d = db.one("SELECT id, version, letter, ats, approved FROM drafts WHERE id=?", (v["draft_id"],)) if v["draft_id"] else None
+        ats_ = json.loads(d["ats"]) if d and (d["ats"] or "").startswith("{") else {}
+        gaps = [r for r in json.loads(v.get("analysis") or "[]") if r.get("level") == "gap"] if (v.get("analysis") or "").startswith("[") else []
+        out.append({"id": v["id"], "title": v["title"], "company": v.get("brand") or v["company"], "fit": v["fit"],
+                    "why": v["fit_reason"], "flags": json.loads(v["fit_flags"]) if (v["fit_flags"] or "").startswith("[") else [],
+                    "meta": v["meta"], "link": best_link(v), "company_site": bool(v["apply_url"]), "state": v["state"],
+                    "draft": {"id": d["id"], "version": d["version"], "letter": d["letter"], "approved": d["approved"],
+                              "ats": ats_.get("score"), "ats_summary": ats_.get("summary", "")} if d else None,
+                    "gaps": len(gaps)})
+    ready = sum(1 for x in out if x["draft"])
+    return {"items": out, "ready": ready, "prep": prep_state}
+
+
+@app.post("/api/today/prepare")
+async def today_prepare(req: Request):
+    d = await req.json() if (await req.body()) else {}
+    if not prep_state["running"]:
+        asyncio.create_task(prepare_today(int(d.get("n") or 8)))
+    return prep_state
+
+
+@app.post("/api/today/{vid}/later")
+def today_later(vid: int):
+    db.run("UPDATE vacancies SET state='seen' WHERE id=? AND state='new'", (vid,))
+    return {"ok": True}
 
 
 # ---------- мастер-резюме ----------
@@ -670,6 +1014,21 @@ async def put_settings(req: Request):
     return get_settings()
 
 
+@app.get("/api/search-profile")
+def get_search_profile():
+    return fit.profile()
+
+
+@app.put("/api/search-profile")
+async def put_search_profile(req: Request):
+    d = await req.json()
+    p = {k: str(d[k]).strip() for k in fit.DEFAULT_PROFILE if k in d and k != "salary_min"}
+    if "salary_min" in d:
+        p["salary_min"] = int(re.sub(r"\D", "", str(d["salary_min"])) or 0)
+    db.kv_set("search_profile", {**(db.kv_get("search_profile") or {}), **p})
+    return fit.profile()
+
+
 def _norm(u):
     s = urlsplit(u or "")
     return (s.netloc.replace("www.", "") + s.path).rstrip("/").lower()
@@ -688,6 +1047,11 @@ def find_app_by_url(url):
     n = _norm(url)
     if not n:
         return None
+    vid = jobs.vacancy_for_url(url)
+    if vid:
+        a = jobs.app_for_vacancy(vid)
+        if a:
+            return a
     host = urlsplit(url).netloc.replace("www.", "").lower()
     ids = _ids(url)
     rows = db.q("SELECT * FROM applications WHERE link!='' ORDER BY (status='ready') DESC, id DESC")
@@ -746,7 +1110,11 @@ async def answer_questions(req: Request):
             pass
     text = text or d.get("page_text", "")[:6000]
     try:
-        out = await asyncio.to_thread(ai.answer_questions, master(), known_facts(), text, company, role,
+        kf, style = kb_context(text or role)
+        facts_ = kf + [f for f in known_facts() if f not in kf]
+        if style:
+            facts_.append("Правила стиля ответов (соблюдать): " + style.replace("\n", " "))
+        out = await asyncio.to_thread(ai.answer_questions, master(), facts_, text, company, role,
                                       questions, prof)
     except (RuntimeError, ValueError) as e:
         raise HTTPException(502, str(e))
@@ -838,13 +1206,33 @@ async def autofill_submitted(req: Request):
     return JSONResponse({"ok": False})
 
 
+def clean_page_title(t):
+    t = re.sub(r"^Вакансия\s+", "", (t or "").strip())
+    t = re.sub(r"\s+в\s+[А-ЯЁ][\w-]+,\s*работа в компании.*$", "", t)
+    t = re.sub(r"\s*[|—–]\s*(вакансии|вакансия|работа|карьера|career|jobs?)\b.*$", "", t, flags=re.I)
+    return t.strip()[:200]
+
+
 async def create_app_from(d):
+    url = d.get("url", "")
+    if re.search(r"websocket|/proxy-webapp/", url, re.I):
+        return JSONResponse({"ok": False})
+    vid = jobs.vacancy_for_url(url) or (jobs.vacancy_for_url(d["ref"]) if d.get("ref") else None)
+    title = clean_page_title(d.get("title")) or "Вакансия"
+    company = (d.get("company") or "").strip() or jobs.brand_by_domain(url)
+    if vid:
+        v = db.one("SELECT * FROM vacancies WHERE id=?", (vid,))
+        title, company = v["title"], v.get("brand") or v["company"]
+    elif company and not jobs.is_board(url):
+        vid, _ = jobs.upsert({"source": "расширение", "url": url, "title": title, "company": company, "state": "applied", "watch": 1})
     main = resumes.main_resume()
-    aid = db.run("""INSERT INTO applications(company,role,track,status,link,resume,resume_id,applied_date,prep_date,history,created_at,updated_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
-                 (d.get("company") or urlsplit(d.get("url", "")).netloc, d.get("title") or "Вакансия", "Работа", "applied",
-                  d.get("url", ""), main["name"] if main else "", main["id"] if main else None, today(), today(),
-                  json.dumps([{"s": "applied", "at": today()}]), db.now(), db.now()))
+    aid = db.run("""INSERT INTO applications(company,role,track,status,link,resume,resume_id,applied_date,prep_date,history,vacancy_id,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 (company or urlsplit(url).netloc, title, "Работа", "applied",
+                  jobs.norm_url(url), main["name"] if main else "", main["id"] if main else None, today(), today(),
+                  json.dumps([{"s": "applied", "at": today()}]), vid, db.now(), db.now()))
+    if vid:
+        db.run("UPDATE vacancies SET state='applied' WHERE id=?", (vid,))
     return get_app(aid)
 
 
@@ -857,12 +1245,19 @@ async def scheduler():
         due = not last or datetime.fromisoformat(last["started_at"]) < datetime.now() - timedelta(hours=cfg.get("hours", 6))
         if cfg.get("enabled") and due:
             await run_crawl()
+            n = (db.kv_get("auto_prepare") or {"n": 8}).get("n", 8)
+            if n:
+                await prepare_today(n)
         await asyncio.sleep(600)
 
 
 @app.on_event("startup")
 async def startup():
     seed.seed()
+    rep_ = migrate.run_v2()
+    if rep_:
+        logging.getLogger("uvicorn").info("миграция v2: %s", rep_)
+    jobs.ensure_postings()
     crawler.fill_brands()
     crawler.mark_applied()
     asyncio.create_task(scheduler())

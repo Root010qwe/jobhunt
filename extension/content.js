@@ -254,13 +254,24 @@
 
   // ---------- отправка ----------
   function pageTitle() {
-    const h = document.querySelector('h1');
+    const h = document.querySelector('[data-qa="vacancy-title"]') || document.querySelector('h1');
     return (h && h.innerText.trim().slice(0, 150)) || document.title.slice(0, 150);
+  }
+  // работодатель со страницы: hh — блок компании, иначе название сайта; сервер сверит с вакансией по ссылке
+  function pageCompany() {
+    const hh = document.querySelector('[data-qa="vacancy-company-name"], [data-qa="vacancy-company__details"]');
+    if (hh) return hh.innerText.trim().replace(/\s+/g, ' ').slice(0, 120);
+    const og = document.querySelector('meta[property="og:site_name"]');
+    return og ? (og.content || '').trim().slice(0, 120) : '';
+  }
+  function pageText() {
+    const el = document.querySelector('[data-qa="vacancy-description"]') || document.querySelector('main, article') || document.body;
+    return (el.innerText || '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 15000);
   }
   async function report(manual) {
     if (reported) return;
     reported = true;
-    const r = await send({ type: 'submitted', payload: { url: location.href, app_id: data && data.app && data.app.id, title: pageTitle(), company: '' } });
+    const r = await send({ type: 'submitted', payload: { url: location.href, ref: document.referrer || '', app_id: data && data.app && data.app.id, title: pageTitle(), company: pageCompany() } });
     if (data && data.queue && TOP && !advancing) { advancing = true; return goNext(data.queue.next_url); }
     ui(r.ok ? 'Отмечено в трекере: «Подано».' : 'JobHunt не отвечает — отметьте отклик в трекере сами.');
     setTimeout(() => { if (badge) { badge.remove(); badge = null; } }, 4000);
@@ -514,6 +525,7 @@
       return true;
     }
     if (msg.type === 'mark-applied') { report(true).then(() => reply({ ok: true })); return true; }
+    if (msg.type === 'page-info' && TOP) { reply({ url: location.href, title: pageTitle(), company: pageCompany(), text: pageText() }); return false; }
   });
 
   if (document.readyState === 'complete') setTimeout(run, 800);

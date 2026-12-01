@@ -113,6 +113,40 @@ def init():
             c.execute("ALTER TABLE vacancies ADD COLUMN answers TEXT DEFAULT ''")
         if "brand" not in vcols:  # название компании для фильтра (без отделов и форм собственности)
             c.execute("ALTER TABLE vacancies ADD COLUMN brand TEXT DEFAULT ''")
+        # v2: оценка совпадения, данные вакансии, ссылка на сайт компании
+        for col, typ in [("fit", "INTEGER"), ("fit_reason", "TEXT DEFAULT ''"), ("fit_flags", "TEXT DEFAULT ''"),
+                         ("role_kind", "TEXT DEFAULT ''"), ("domain", "TEXT DEFAULT ''"), ("bucket", "TEXT DEFAULT ''"),
+                         ("rule_reason", "TEXT DEFAULT ''"), ("scored_at", "TEXT DEFAULT ''"), ("scored_with", "TEXT DEFAULT ''"),
+                         ("key_skills", "TEXT DEFAULT ''"), ("salary_from", "INTEGER"), ("salary_to", "INTEGER"),
+                         ("employer_id", "TEXT DEFAULT ''"), ("industries", "TEXT DEFAULT ''"), ("city", "TEXT DEFAULT ''"),
+                         ("apply_url", "TEXT DEFAULT ''"), ("hh_id", "TEXT DEFAULT ''"), ("norm_title", "TEXT DEFAULT ''"),
+                         ("experience", "TEXT DEFAULT ''"), ("snippet", "TEXT DEFAULT ''")]:
+            if col not in vcols:
+                c.execute(f"ALTER TABLE vacancies ADD COLUMN {col} {typ}")
+        dcols = {r[1] for r in c.execute("PRAGMA table_info(drafts)")}
+        for col in ("plan", "ats", "letter_orig", "kind", "skills"):  # план сборки из банка пунктов, ATS-проверка, письмо до правок
+            if col not in dcols:
+                c.execute(f"ALTER TABLE drafts ADD COLUMN {col} TEXT DEFAULT '{'full' if col == 'kind' else ''}'")
+        if "kind" not in dcols:
+            c.execute("UPDATE drafts SET kind='full' WHERE kind=''")
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS postings (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          vacancy_id INTEGER NOT NULL,
+          source TEXT, url TEXT UNIQUE, ext_id TEXT DEFAULT '', title TEXT DEFAULT '', company TEXT DEFAULT '',
+          is_company_site INTEGER DEFAULT 0, found_at TEXT, last_seen TEXT
+        );
+        CREATE INDEX IF NOT EXISTS postings_vac ON postings(vacancy_id);
+        CREATE INDEX IF NOT EXISTS postings_ext ON postings(ext_id);
+        CREATE TABLE IF NOT EXISTS feedback (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, vacancy_id INTEGER, verdict TEXT, reason TEXT DEFAULT '',
+          title TEXT DEFAULT '', company TEXT DEFAULT '', at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS employers (
+          id TEXT PRIMARY KEY, name TEXT, site_url TEXT DEFAULT '', industries TEXT DEFAULT '',
+          it_accredited INTEGER, fetched_at TEXT
+        );
+        """)
 
 
 def q(sql, args=()):

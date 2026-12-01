@@ -11,6 +11,7 @@
   var ACTIVE = { applied: 1, screening: 1, interview: 1, test: 1, waiting: 1 };
 
   var $ = function (s) { return document.querySelector(s); };
+  var $$ = function (s) { return Array.prototype.slice.call(document.querySelectorAll(s)); };
   var apps = [], resumes = [], profile = {};
   var filter = 'all', sortBy = 'act', query = '';
   var editing = null, delArmed = false;
@@ -19,6 +20,15 @@
 
   /* ---------- утилиты ---------- */
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  // строка данных вакансии: без повторов («1–3 года · 1-3 года») и без простыней текста карточки
+  function metaText(m, n) {
+    var seen = {}, out = [];
+    String(m || '').split(' · ').forEach(function (x) {
+      x = x.trim(); var k = x.toLowerCase().replace(/[–-]/g, '-');
+      if (x && x.length < 70 && !seen[k]) { seen[k] = 1; out.push(x); }
+    });
+    return out.slice(0, n || 3).join(' · ');
+  }
   function safeUrl(u) { return /^https?:\/\/[^\s"<>]+$/i.test(u || '') ? u : ''; }
   function pad(n) { return String(n).padStart(2, '0'); }
   function todayISO() { var d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
@@ -63,18 +73,28 @@
       var b = document.createElement('button'); b.type = 'button'; b.textContent = 'Отменить';
       b.addEventListener('click', function () { t.hidden = true; undo(); }); t.appendChild(b);
     }
+    t.classList.toggle('prog', !!undo); t.hidden = true; void t.offsetWidth;
     t.hidden = false; clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { t.hidden = true; }, 6500);
   }
 
   /* ---------- вкладки ---------- */
+  var anim = {};  // какие списки показать «лесенкой» при следующем рендере
+  function animOnce(k) { if (!anim[k]) return false; anim[k] = false; return true; }
   function showTab(name) {
+    var was = document.querySelector('.tabs [aria-selected="true"]');
     document.querySelectorAll('.tabs button').forEach(function (b) { b.setAttribute('aria-selected', String(b.dataset.tab === name)); });
     document.querySelectorAll('.view').forEach(function (v) { v.hidden = v.id !== 'v-' + name; });
+    JH.moveTabInd();
     try { localStorage.setItem('jh.tab', name); } catch (e) {}
-    if (name === 'vac') loadVac();
+    if (was && was.dataset.tab === name) return;
+    anim[name] = true;
+    if (name === 'apps') { renderApps(); }
+    if (name === 'vac') { if (!lastVac.length) JH.skel($('#vlist'), 5); loadVac(); }
+    if (name === 'today') { if (!todayItems.length) JH.skel($('#tlist'), 3); loadToday(); }
+    if (name === 'kb') { JH.skel($('#kb-facts'), 3); loadKB(); }
     if (name === 'res') { loadResumes(); loadMaster(); }
-    if (name === 'prof') { loadProfile(); loadAI(); }
+    if (name === 'prof') { loadProfile(); loadAI(); loadSearchProfile(); }
   }
   document.querySelectorAll('.tabs button').forEach(function (b) { b.addEventListener('click', function () { showTab(b.dataset.tab); }); });
 
@@ -87,9 +107,12 @@
   function changeStatus(id, status) {
     var a = byId(id); if (!a || a.status === status) return;
     var prev = a.status;
+    var row0 = document.querySelector('[data-open="' + id + '"]'), r0 = row0 && row0.getBoundingClientRect();
     api('PATCH', '/api/apps/' + id, { status: status }).then(function (n) {
       Object.assign(a, n); renderApps();
-      toast('Статус: ' + STMAP[status].t, function () {
+      var row = document.querySelector('[data-open="' + id + '"]'); if (row) row.classList.add('flash');
+      if (status === 'offer') JH.confetti(r0 ? r0.left + r0.width / 2 : null, r0 ? r0.top + r0.height / 2 : null);
+      toast(status === 'offer' ? '🎉 Поздравляю с оффером!' : 'Статус: ' + STMAP[status].t, function () {
         api('PATCH', '/api/apps/' + id, { status: prev }).then(function (m) { Object.assign(a, m); renderApps(); });
       });
     }).catch(function (e) { toast('Не сохранилось: ' + e.message); });
@@ -145,7 +168,9 @@
   function renderApps() {
     var counts = {}, total = apps.length;
     apps.forEach(function (a) { var k = stKey(a); counts[k] = (counts[k] || 0) + 1; });
-    $('#bar').innerHTML = ST.filter(function (s) { return counts[s.k]; }).map(function (s) { return '<span class="seg st-' + s.k + '" style="flex:' + counts[s.k] + ' 1 0"></span>'; }).join('');
+    var bar = $('#bar'), firstBar = !bar.children.length;
+    bar.innerHTML = ST.filter(function (s) { return counts[s.k]; }).map(function (s) { return '<span class="bseg st-' + s.k + '" style="flex:' + counts[s.k] + ' 1 0" title="' + s.t + ': ' + counts[s.k] + '"></span>'; }).join('');
+    if (firstBar && total) { bar.classList.remove('reveal'); void bar.offsetWidth; bar.classList.add('reveal'); }
     var chips = '<button type="button" class="chip" data-f="all" aria-pressed="' + (filter === 'all') + '"><span class="n">' + total + '</span> Все</button>';
     ST.forEach(function (s) {
       if (!counts[s.k] && filter !== s.k) return;
@@ -156,6 +181,11 @@
     $('#lede').textContent = total + ' ' + plural(total, ['отклик', 'отклика', 'откликов']) + '. В процессе ' + active +
       ', ждут подачи ' + (counts.ready || 0) + ', отказов ' + (counts.rejected || 0) + (counts.offer ? ', офферов ' + counts.offer : '') + '.';
     $('#n-apps').textContent = total || '';
+    var reached = apps.filter(function (a) { return (a.history || []).some(function (h) { return h.s === 'interview' || h.s === 'test' || h.s === 'offer'; }) || /interview|test|offer/.test(a.status); }).length;
+    var sent = total - (counts.ready || 0) - (counts.skipped || 0);
+    JH.countUp($('#k-total'), total); JH.countUp($('#k-active'), active);
+    JH.countUp($('#k-conv'), sent ? Math.round(reached / sent * 100) : 0); JH.countUp($('#k-offer'), counts.offer || 0);
+    $('#k-offer-l').textContent = plural(counts.offer || 0, ['оффер', 'оффера', 'офферов']);
 
     var soon = apps.filter(function (a) { var s = stKey(a); return isISO(a.next_at) && s !== 'rejected' && s !== 'skipped' && s !== 'offer'; })
       .sort(function (a, b) { return a.next_at.localeCompare(b.next_at); }).slice(0, 4);
@@ -168,13 +198,14 @@
     var arr = visibleApps();
     $('#list').innerHTML = !total ? '<div class="state"><strong>Откликов пока нет</strong>Нажмите «Добавить отклик» или откликнитесь на вакансию из вкладки «Куда откликнуться».</div>'
       : arr.length ? arr.map(rowHtml).join('') : '<div class="state"><strong>Ничего не найдено</strong>Сбросьте фильтр по статусу или очистите поиск.</div>';
+    if (animOnce('apps')) JH.stagger($('#list'));
   }
 
   $('#chips').addEventListener('click', function (e) {
     var b = e.target.closest('[data-f]'); if (!b) return;
     filter = b.dataset.f === filter && filter !== 'all' ? 'all' : b.dataset.f;
     try { localStorage.setItem('jh.filter', filter); } catch (x) {}
-    renderApps();
+    anim.apps = true; renderApps();
   });
   $('#q').addEventListener('input', function (e) { query = e.target.value; renderApps(); });
   $('#sort').addEventListener('change', function (e) { sortBy = e.target.value; try { localStorage.setItem('jh.sort', sortBy); } catch (x) {} renderApps(); });
@@ -298,15 +329,50 @@
   $('#cover-ai').addEventListener('click', openFromApp);
 
   /* =================== ВАКАНСИИ =================== */
-  var vacTimer = null, pollTimer = null, vacShown = 120;
+  var vacTimer = null, pollTimer = null, scoreTimer = null, vacShown = 120, vBucket = 'fit', reasons = [];
   function vacParams() {
     return '?state=' + $('#vstate').value + '&q=' + encodeURIComponent($('#vq').value.trim()) +
-      '&watch=' + ($('#vwatch').checked ? 1 : 0) + '&company=' + encodeURIComponent($('#vcompany').value);
+      '&watch=' + ($('#vwatch').checked ? 1 : 0) + '&company=' + encodeURIComponent($('#vcompany').value) +
+      '&bucket=' + ($('#vq').value.trim() ? '' : vBucket) + ($('#vsite').checked ? '&source=site' : '');
   }
+  api('GET', '/api/feedback/reasons').then(function (r) { reasons = r.reasons || []; }).catch(function () {});
+  $('.buckets').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-b]'); if (!b) return;
+    vBucket = b.dataset.b; vacShown = 120; anim.vac = true;
+    $$('.buckets [data-b]').forEach(function (x) { x.setAttribute('aria-selected', String(x === b)); });
+    loadVac();
+  });
+  function watchScore() {
+    if (scoreTimer) return;
+    scoreTimer = setInterval(function () {
+      api('GET', '/api/score').then(function (st) {
+        $('#score-st').textContent = st.running ? (st.stage === 'enrich' ? 'Дочитываю тексты и переоцениваю…' : 'Оцениваю: ' + st.done + ' из ' + (st.total || '…')) : '';
+        if (!st.running) { clearInterval(scoreTimer); scoreTimer = null; loadVac(); if (st.result && !st.result.error) toast('Оценка готова'); else if (st.result) toast(st.result.error); }
+      });
+    }, 4000);
+  }
+  $('#score-go').addEventListener('click', function () { api('POST', '/api/score', {}).then(function () { $('#score-st').textContent = 'Оцениваю…'; watchScore(); }); });
+  $('#enrich-go').addEventListener('click', function () { api('POST', '/api/enrich', { limit: 80 }).then(function () { $('#score-st').textContent = 'Дочитываю тексты…'; watchScore(); }); });
+  $('#addurl').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var url = $('#addurl-in').value.trim(); if (!url) return;
+    $('#addurl-st').textContent = 'Открываю страницу и сверяю с известными вакансиями…';
+    api('POST', '/api/vacancies/add', { url: url }).then(function (r) {
+      $('#addurl-in').value = '';
+      var v = r.vacancy;
+      $('#addurl-st').textContent = (r.app ? 'Уже есть в трекере: ' + r.app.company + ' — ' + r.app.role + ' (' + ((STMAP[r.app.status] || {}).t || r.app.status) + ')' :
+        (v.n_links > 1 || r.existing ? 'Привязал к уже известной вакансии: ' : 'Добавил: ') + v.title + (v.fit != null ? ' · оценка ' + v.fit : ''));
+      loadVac(); openVacancy(v.id);
+    }).catch(function (err) { $('#addurl-st').textContent = err.message; });
+  });
   function loadVacStats() {
     return api('GET', '/api/vacancies/stats').then(function (s) {
-      var n = (s.states && s.states.new) || 0;
-      $('#n-vac').textContent = n || '';
+      var bk = s.buckets || {};
+      $('#n-vac').textContent = bk.fit || '';
+      ['fit', 'maybe', 'no', 'unscored'].forEach(function (k) { $('#nb-' + k).textContent = bk[k] || ''; });
+      $('#b-unscored').hidden = !bk.unscored;
+      $('#score-go').hidden = !bk.unscored || (s.scoring && s.scoring.running);
+      if (s.scoring && s.scoring.running) watchScore();
       var sel = $('#vcompany'), cur = sel.value;
       sel.innerHTML = '<option value="">Все компании</option>' + (s.companies || []).map(function (x) { return '<option value="' + esc(x.brand) + '">' + esc(x.brand) + ' · ' + x.n + '</option>'; }).join('');
       sel.value = cur;
@@ -323,6 +389,7 @@
     loadVacStats(); refreshQueue();
     return api('GET', '/api/vacancies' + vacParams()).then(renderVac);
   }
+  function ring(v) { return '<span class="ring ' + (v >= 70 ? 'hi' : v >= 50 ? 'mid' : '') + '" style="--p:' + v + '" title="Насколько подходит: ' + v + ' из 100"><b>' + v + '</b></span>'; }
   function ago(iso) {
     var d = diffDays(iso.slice(0, 10));
     return d === 0 ? 'Сегодня' : d === -1 ? 'Вчера' : fmt(iso.slice(0, 10));
@@ -331,33 +398,37 @@
   function renderVac(list) {
     lastVac = list;
     var box = $('#vlist');
-    if (!list.length) { box.innerHTML = '<div class="state"><strong>Пусто</strong>Новых вакансий нет. Нажмите «Обновить сейчас» или смените фильтр.</div>'; return; }
-    var html = '', last = '';
+    if (!list.length) { box.innerHTML = '<div class="state"><strong>Пусто</strong>' + (vBucket === 'fit' ? 'Подходящих новых нет. Загляните в «Возможно» или нажмите «Обновить сейчас».' : 'Здесь ничего нет. Смените фильтр.') + '</div>'; return; }
+    var html = '';
     list.slice(0, vacShown).forEach(function (v) {
-      var g = ago(v.found_at);
-      if (g !== last) { html += '<div class="vgroup">Найдено: ' + g + '</div>'; last = g; }
       var applied = v.state === 'applied', saved = v.state === 'saved';
       var brandName = v.brand || v.company;
       // подразделение без повтора бренда: «ОТП Банк. Бизнес» → «Бизнес»
       var rest = String(v.company || '').replace(/[«»"]/g, '');
       if (rest.toLowerCase().indexOf(brandName.toLowerCase()) === 0) rest = rest.slice(brandName.length).replace(/^[\s.,:;–—-]+/, '');
       var unit = rest && v.company !== brandName ? '<span class="unit">' + esc(rest) + '</span>' : '';
-      var src = v.source === 'hh.ru' ? '<span class="src">через hh.ru</span>' : (v.source && v.source !== 'трекер' ? '<span class="src">сайт компании</span>' : '');
-      var meta = v.meta && v.source === 'hh.ru' ? '<span>' + esc(v.meta.split(' · ').slice(0, 3).join(' · ')) + '</span>' : '';
-      var fit = v.score >= 35 ? '<span class="fit">подходит</span>' : '';
+      var link = v.apply_url || v.url;
+      var src = v.apply_url ? '<span class="site">сайт компании</span>' : '<span class="src">' + (v.source === 'hh.ru' ? 'только hh.ru' : esc(v.source || '')) + '</span>';
+      var meta = metaText(v.meta) ? '<span>' + esc(metaText(v.meta)) + '</span>' : '';
+      var fit = v.fit != null ? ring(v.fit) : '';
+      var flags = []; try { flags = JSON.parse(v.fit_flags || '[]'); } catch (e) {}
+      var why = v.fit_reason ? '<div class="why">' + esc(v.fit_reason) + '</div>' : '';
+      var fl = flags.length ? '<div class="flags">' + esc(flags.join(' · ')) + '</div>' : '';
+      var ago_ = '<span>' + ago(v.found_at) + '</span>';
       var mine = v.watch && v.source === 'hh.ru' ? '<span class="mine">ваш список</span>' : '';
       var pick = applied ? '<span class="vpick"></span>' : '<label class="vpick" title="Выбрать для массового отклика"><input type="checkbox" data-pick="' + v.id + '"' + (picked[v.id] ? ' checked' : '') + '></label>';
       html += '<div class="vrow' + (picked[v.id] ? ' is-picked' : '') + '" data-id="' + v.id + '" tabindex="-1">' + pick +
-        '<div class="vtext"><div class="vt"><a href="' + esc(safeUrl(v.url)) + '" target="_blank" rel="noopener">' + esc(v.title) + '</a>' + fit + '</div>' +
-        '<div class="vm"><span class="vc" title="' + esc(v.company) + '">' + esc(brandName) + '</span>' + unit + meta + src + mine + '</div></div>' +
+        '<div class="vtext"><div class="vt">' + fit + '<a href="' + esc(safeUrl(link)) + '" target="_blank" rel="noopener">' + esc(v.title) + '</a></div>' +
+        '<div class="vm"><span class="vc" title="' + esc(v.company) + '">' + esc(brandName) + '</span>' + unit + meta + src + mine + ago_ + '</div>' + why + fl + '</div>' +
         '<div class="va">' +
         (applied ? '<span class="tag">отклик есть</span>' :
-          '<button class="mini ghost vhide" data-v="' + (v.state === 'hidden' ? 'unhide' : 'hide') + '">' + (v.state === 'hidden' ? 'Вернуть' : 'Скрыть') + '</button>' +
+          '<button class="mini ghost vhide" data-v="' + (v.state === 'hidden' ? 'unhide' : 'hide') + '">' + (v.state === 'hidden' ? 'Вернуть' : 'Не то') + '</button>' +
           '<button class="btn vgo" data-v="open">' + (saved ? 'Открыть отклик' : 'Подготовить отклик') + '</button>') +
         '</div></div>';
     });
     if (list.length > vacShown) html += '<button class="btn more" id="vmore">Показать ещё ' + Math.min(120, list.length - vacShown) + ' из ' + (list.length - vacShown) + '</button>';
     box.innerHTML = html;
+    if (animOnce('vac')) JH.stagger(box);
     renderBulk();
   }
 
@@ -386,7 +457,7 @@
     renderBulk();
   });
   $('#pick-fit').addEventListener('click', function () {
-    lastVac.forEach(function (v) { if (v.state !== 'applied' && v.score >= 30) picked[v.id] = true; });
+    lastVac.forEach(function (v) { if (v.state !== 'applied' && v.fit >= 70) picked[v.id] = true; });
     renderVac(lastVac);
   });
   $('#pick-none').addEventListener('click', function () { picked = {}; renderVac(lastVac); });
@@ -423,10 +494,19 @@
     }
     var row = b.closest('.vrow'), id = +row.dataset.id, act = b.dataset.v;
     if (act === 'open') { openVacancy(id); return; }
-    if (act === 'hide' || act === 'unhide') {
-      api('PATCH', '/api/vacancies/' + id, { state: act === 'hide' ? 'hidden' : 'new' }).then(function () {
-        row.remove(); loadVacStats();
-        if (act === 'hide') toast('Скрыто', function () { api('PATCH', '/api/vacancies/' + id, { state: 'new' }).then(loadVac); });
+    if (act === 'hide') {  // «Не то»: причина одним кликом — фильтр учится
+      if (row.querySelector('.reasons')) { row.querySelector('.reasons').remove(); return; }
+      var box = document.createElement('div'); box.className = 'reasons';
+      box.innerHTML = '<span class="lbl">Почему не подходит?</span>' + reasons.map(function (r) { return '<button type="button" class="mini" data-v="reason" data-r="' + esc(r) + '">' + esc(r) + '</button>'; }).join('') +
+        '<button type="button" class="mini ghost" data-v="reason" data-r="">Без причины</button>';
+      row.appendChild(box);
+      return;
+    }
+    if (act === 'reason' || act === 'unhide') {
+      var hide = act === 'reason';
+      api('PATCH', '/api/vacancies/' + id, { state: hide ? 'hidden' : 'new', reason: hide ? b.dataset.r : '' }).then(function () {
+        row.classList.add('out'); setTimeout(function () { row.remove(); }, 350); loadVacStats();
+        if (hide) toast('Скрыто' + (b.dataset.r ? ': ' + b.dataset.r : ''), function () { api('PATCH', '/api/vacancies/' + id, { state: 'new' }).then(loadVac); });
       });
       return;
     }
@@ -444,12 +524,152 @@
       }
     }).catch(function (err) { if (win) win.close(); toast(err.message); });
   });
-  ['#vstate', '#vcompany', '#vwatch'].forEach(function (s) { $(s).addEventListener('change', function () { vacShown = 120; loadVac(); }); });
+  ['#vstate', '#vcompany', '#vwatch', '#vsite'].forEach(function (s) { $(s).addEventListener('change', function () { vacShown = 120; loadVac(); }); });
   $('#vq').addEventListener('input', function () { clearTimeout(vacTimer); vacTimer = setTimeout(loadVac, 250); });
   $('#crawl').addEventListener('click', function () {
     api('POST', '/api/crawl', {}).then(function () { toast('Бот пошёл по сайтам — это 2–3 минуты'); loadVacStats(); });
   });
 
+
+  /* =================== СЕГОДНЯ =================== */
+  var todayTimer = null, todayItems = [];
+  function loadToday() {
+    return api('GET', '/api/today').then(function (d) {
+      todayItems = d.items;
+      $('#n-today').textContent = d.ready || '';
+      document.title = (d.ready ? '(' + d.ready + ') ' : '') + 'JobHunt — отклики, резюме, вакансии';
+      var p = d.prep || {};
+      $('#today-st').textContent = p.running ? 'Готовлю пакеты: ' + p.done + ' из ' + p.total + ' (около 45 секунд на вакансию)…' : (p.error ? 'Последняя подготовка: ' + p.error : '');
+      $('#today-prep').disabled = !!p.running;
+      if (p.running && !todayTimer) todayTimer = setInterval(function () {
+        api('GET', '/api/today').then(function (x) { if (!x.prep.running) { clearInterval(todayTimer); todayTimer = null; } loadToday(); });
+      }, 8000);
+      $('#today-lede').textContent = d.ready ? 'Готово к подаче: ' + d.ready + '. Остальные подходящие — ниже, пакет для них можно подготовить.' : 'Готовых пакетов пока нет — нажмите «Подготовить ещё».';
+      renderToday();
+    });
+  }
+  function renderToday() {
+    var box = $('#tlist');
+    if (!todayItems.length) { box.innerHTML = '<div class="state"><strong>Пусто</strong>Подходящих вакансий нет. Обновите ленту на вкладке «Куда откликнуться».</div>'; return; }
+    box.innerHTML = todayItems.map(function (t) {
+      var d = t.draft;
+      var ats = d && d.ats != null ? '<span class="score ' + (d.ats >= 80 ? 'hi' : d.ats >= 60 ? 'mid' : '') + '" title="' + esc(d.ats_summary) + '">ATS ' + d.ats + '</span>' : '';
+      return '<article class="tcard' + (d ? ' ready' : '') + '" data-id="' + t.id + '">' +
+        '<div class="th">' + ring(t.fit) + ' <b>' + esc(t.title) + '</b></div>' +
+        '<div class="vm"><span class="vc">' + esc(t.company) + '</span>' + (metaText(t.meta) ? '<span>' + esc(metaText(t.meta)) + '</span>' : '') +
+        (t.company_site ? '<span class="site">сайт компании</span>' : '<span class="src">через hh.ru</span>') + ats + '</div>' +
+        (t.why ? '<div class="why">' + esc(t.why) + '</div>' : '') +
+        (t.flags.length ? '<div class="flags">' + esc(t.flags.join(' · ')) + '</div>' : '') +
+        (d ? '<details class="tletter"><summary>Письмо</summary><p>' + esc(d.letter).replace(/\n/g, '<br>') + '</p></details>' : '') +
+        '<div class="ta">' +
+        (d ? '<button class="btn primary" data-t="apply">Подать →</button>' : '<button class="btn" data-t="prep">Подготовить пакет</button>') +
+        '<button class="btn" data-t="open">' + (d ? 'Поправить' : 'Открыть') + '</button>' +
+        '<button class="mini ghost" data-t="later">Позже</button>' +
+        '<button class="mini ghost" data-t="no">Не то</button></div></article>';
+    }).join('');
+    if (animOnce('today')) JH.stagger(box);
+  }
+  $('#today-prep').addEventListener('click', function () {
+    api('POST', '/api/today/prepare', { n: 8 }).then(function () { toast('Готовлю пакеты для лучших вакансий'); loadToday(); });
+  });
+  $('#tlist').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-t]'); if (!b) return;
+    var card = b.closest('.tcard'), id = +card.dataset.id, t = todayItems.find(function (x) { return x.id === id; }), act = b.dataset.t;
+    if (act === 'open') { openVacancy(id); return; }
+    if (act === 'later') { api('POST', '/api/today/' + id + '/later').then(function () { card.classList.add('vrow', 'out'); setTimeout(function () { card.remove(); }, 350); }); return; }
+    if (act === 'prep') {
+      b.disabled = true; b.textContent = 'Собираю… ~45 с';
+      api('POST', '/api/vacancies/' + id + '/draft', {}).then(loadToday).catch(function (err) { toast(err.message); b.disabled = false; b.textContent = 'Подготовить пакет'; });
+      return;
+    }
+    if (act === 'no') {
+      if (card.querySelector('.reasons')) { card.querySelector('.reasons').remove(); return; }
+      var box = document.createElement('div'); box.className = 'reasons';
+      box.innerHTML = reasons.map(function (r) { return '<button type="button" class="mini" data-t="reason" data-r="' + esc(r) + '">' + esc(r) + '</button>'; }).join('');
+      card.appendChild(box); return;
+    }
+    if (act === 'reason') {
+      api('PATCH', '/api/vacancies/' + id, { state: 'hidden', reason: b.dataset.r }).then(function () { card.remove(); toast('Скрыто: ' + b.dataset.r); });
+      return;
+    }
+    if (act === 'apply') {
+      var win = window.open('about:blank', '_blank');
+      api('POST', '/api/drafts/' + t.draft.id + '/approve').then(function (a) {
+        if (win) win.location = a.link;
+        toast('Открыл ' + (t.company_site ? 'сайт компании' : 'вакансию') + '. Расширение заполнит форму резюме и письмом.');
+        card.classList.add('sent'); loadApps();
+      }).catch(function (err) { if (win) win.close(); toast(err.message); });
+    }
+  });
+
+  /* =================== ОБО МНЕ =================== */
+  var kbStatus = 'confirmed', kbQuick = null;
+  var STLABEL = { confirmed: 'подтверждено', legend: 'легенда', ask: 'уточнить', never: 'не говорить', inbox: 'входящие' };
+  var SRCLABEL = { manual: 'вручную', thread: 'из чата', claude_md: 'из досье', facts_v1: 'импорт', granola: 'из встречи', vacancy_answer: 'из анкеты' };
+  function kbFact(f, actions) {
+    return '<div class="kbf" data-id="' + f.id + '"><div class="kbt"><b>' + esc(f.title) + '</b> <span class="src">' + esc(STLABEL[f.status] || f.status) + ' · ' + esc(SRCLABEL[f.source] || f.source || '') + '</span></div>' +
+      '<textarea class="field-in kbtext" rows="2">' + esc(f.text) + '</textarea>' +
+      (f.interview_note ? '<div class="hint">' + (f.status === 'ask' ? 'Вопрос: ' : 'На собесе: ') + esc(f.interview_note) + '</div>' : '') +
+      '<div class="ta">' + actions + '</div></div>';
+  }
+  function loadKB() {
+    api('GET', '/api/kb/inbox').then(function (d) {
+      var n = d.facts.length + d.style.length + d.answers.length;
+      $('#n-kb').textContent = n || ''; $('#kb-n-inbox').textContent = n || '';
+      var acts = '<button class="mini" data-k="ok">Подтвердить</button><button class="mini" data-k="legend">Как легенду</button><button class="mini ghost" data-k="rej">Отклонить</button>';
+      $('#kb-inbox').innerHTML = (n ? '' : '<p class="hint">Пусто.</p>') +
+        d.facts.map(function (f) { return kbFact(f, acts).replace('class="kbf"', 'class="kbf" data-kind="fact"'); }).join('') +
+        d.style.map(function (r) { return '<div class="kbf" data-kind="style" data-id="' + r.id + '"><div class="kbt"><b>Правило стиля</b> <span class="src">' + esc(r.kind) + '</span></div><textarea class="field-in kbtext" rows="2">' + esc(r.rule) + '</textarea><div class="ta"><button class="mini" data-k="ok">Включить</button><button class="mini ghost" data-k="rej">Отклонить</button></div></div>'; }).join('') +
+        d.answers.map(function (a) { return '<div class="kbf" data-kind="answer" data-id="' + a.id + '"><div class="kbt"><b>Ответ: ' + esc(a.question) + '</b> <span class="src">' + esc(a.company || '') + '</span></div><textarea class="field-in kbtext" rows="3">' + esc(a.answer) + '</textarea><div class="ta"><button class="mini" data-k="ok">В образцы</button><button class="mini ghost" data-k="rej">Отклонить</button></div></div>'; }).join('');
+    });
+    api('GET', '/api/kb/facts?status=ask').then(function (fs) {
+      $('#kb-n-ask').textContent = fs.length || '';
+      $('#kb-ask').innerHTML = fs.length ? fs.map(function (f) { return kbFact(f, '<button class="mini" data-k="answer">Сохранить ответ</button><button class="mini ghost" data-k="del">Удалить</button>').replace('class="kbf"', 'class="kbf" data-kind="ask"'); }).join('') : '<p class="hint">Вопросов нет.</p>';
+    });
+    loadKBFacts();
+  }
+  function loadKBFacts() {
+    api('GET', '/api/kb/facts?status=' + kbStatus).then(function (fs) {
+      $('#kb-facts').innerHTML = fs.length ? fs.map(function (f) { return kbFact(f, '<button class="mini" data-k="save">Сохранить</button><button class="mini ghost" data-k="del">Удалить</button>').replace('class="kbf"', 'class="kbf" data-kind="known"'); }).join('') : '<p class="hint">Пусто.</p>';
+      if (animOnce('kb')) { JH.stagger($('#kb-facts')); JH.stagger($('#v-kb')); }
+    });
+  }
+  $('#kb-seg').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-s]'); if (!b) return;
+    kbStatus = b.dataset.s; $$('#kb-seg [data-s]').forEach(function (x) { x.setAttribute('aria-selected', String(x === b)); }); anim.kb = true; loadKBFacts();
+  });
+  $('#v-kb').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-k]'); if (!b) return;
+    var box = b.closest('.kbf'); if (!box) return;
+    var id = box.dataset.id, kind = box.dataset.kind, k = b.dataset.k, text = box.querySelector('.kbtext') ? box.querySelector('.kbtext').value : '';
+    var p;
+    if (k === 'ok' || k === 'legend') p = api('POST', '/api/kb/inbox/' + kind + '/' + id + '/accept', { text: text, status: k === 'legend' ? 'legend' : 'confirmed' });
+    else if (k === 'rej') p = api('POST', '/api/kb/inbox/' + kind + '/' + id + '/reject');
+    else if (k === 'answer') p = api('PATCH', '/api/kb/facts/' + id, { text: text, status: 'confirmed' });
+    else if (k === 'save') p = api('PATCH', '/api/kb/facts/' + id, { text: text });
+    else if (k === 'del') p = api('DELETE', '/api/kb/facts/' + id);
+    if (p) p.then(function () { if (k !== 'save') box.remove(); toast('Готово'); if (k !== 'save') loadKB(); }).catch(function (err) { toast(err.message); });
+  });
+  $('#kq-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var text = $('#kq-text').value.trim(); if (!text) return;
+    $('#kq-box').innerHTML = '<p class="hint">Думаю, что уточнить…</p>';
+    api('POST', '/api/kb/quick', { text: text }).then(function (r) {
+      kbQuick = { text: text, questions: r.questions || [] };
+      $('#kq-box').innerHTML = kbQuick.questions.map(function (q, i) { return '<div class="f"><label>' + esc(q) + '</label><textarea class="field-in" rows="2" data-q="' + i + '"></textarea></div>'; }).join('') +
+        '<div class="ta"><button class="btn primary" id="kq-go">Сформулировать</button></div>';
+    }).catch(function (err) { $('#kq-box').innerHTML = '<p class="hint">' + esc(err.message) + '</p>'; });
+  });
+  $('#kq-box').addEventListener('click', function (e) {
+    if (e.target.id !== 'kq-go' || !kbQuick) return;
+    var ans = {}; $$('#kq-box [data-q]').forEach(function (t) { ans[kbQuick.questions[+t.dataset.q]] = t.value.trim(); });
+    e.target.disabled = true; e.target.textContent = 'Формулирую…';
+    api('POST', '/api/kb/quick/answer', { text: kbQuick.text, answers: ans }).then(function (r) {
+      $('#kq-text').value = ''; kbQuick = null;
+      $('#kq-box').innerHTML = (r.resume_bullet ? '<p><b>Пункт для резюме:</b> ' + esc(r.resume_bullet) + '</p>' : '') + (r.letter_line ? '<p><b>Для писем:</b> ' + esc(r.letter_line) + '</p>' : '') + '<p class="hint">Черновик факта — во «Входящих» ниже, подтвердите его.</p>';
+      loadKB();
+    }).catch(function (err) { toast(err.message); e.target.disabled = false; e.target.textContent = 'Сформулировать'; });
+  });
 
   /* =================== КАРТОЧКА ВАКАНСИИ =================== */
   var vs = { id: null, data: null, draft: null, tab: 'resume' };
@@ -494,7 +714,7 @@
     $('#vs-title').textContent = 'Загружаю…'; $('#vs-meta').textContent = ''; $('#vs-text').innerHTML = '';
     showStep(null);
     $('#scrim').hidden = false; $('#vsheet').hidden = false;
-    busy(true, 'Читаю вакансию…');
+    busy(true, 'Читаю вакансию', 'read');
     reloadVacancy().catch(function (e) { busy(false); $('#vs-title').textContent = 'Ошибка'; $('#vs-text').textContent = e.message; });
   }
   function reloadVacancy(keepDraftId) {
@@ -503,8 +723,16 @@
       vs.data = d;
       var v = d.vacancy;
       $('#vs-title').textContent = v.title;
-      $('#vs-meta').innerHTML = '<b>' + esc(v.brand || v.company) + '</b>' + (v.brand && v.company !== v.brand ? ' · ' + esc(v.company) : '') + (v.meta && v.source === 'hh.ru' ? ' · ' + esc(v.meta.split(' · ').slice(0, 4).join(' · ')) : '');
-      $('#vs-open').href = safeUrl(v.url) || '#';
+      $('#vs-meta').innerHTML = '<b>' + esc(v.brand || v.company) + '</b>' + (v.brand && v.company !== v.brand ? ' · ' + esc(v.company) : '') + (metaText(v.meta, 4) ? ' · ' + esc(metaText(v.meta, 4)) : '');
+      $('#vs-open').href = safeUrl(v.apply_url || v.url) || '#';
+      $('#vs-open').textContent = v.apply_url ? 'На сайте компании ↗' : 'На сайте ↗';
+      var links = (v.postings || []).map(function (p) {
+        var host = (p.url.match(/^https?:\/\/([^\/]+)/) || [])[1] || p.url;
+        return '<a href="' + esc(safeUrl(p.url)) + '" target="_blank" rel="noopener">' + esc(host.replace(/^www\./, '')) + '</a>';
+      });
+      var fitLine = v.fit != null ? '<div class="vs-fit"><span class="score ' + (v.fit >= 70 ? 'hi' : v.fit >= 50 ? 'mid' : '') + '">' + v.fit + '</span> ' + esc(v.fit_reason || '') +
+        ((v.fit_flags || []).length ? ' <span class="flags">' + esc(v.fit_flags.join(' · ')) + '</span>' : '') + '</div>' : '';
+      $('#vs-meta').innerHTML += (links.length > 1 ? ' · ссылки: ' + links.join(', ') : '') + fitLine;
       $('#vs-text').innerHTML = v.description ? formatDesc(trimDesc(v.description, v.title))
         : '<p class="hint">Не удалось прочитать текст вакансии' + (v.fetch_error ? ': ' + esc(v.fetch_error) : '') + '. Откройте её на сайте.</p>';
       renderBanner();
@@ -517,7 +745,73 @@
   }
   function showStep(s) {
     $('#vs-empty').hidden = s !== 'empty'; $('#vs-qa').hidden = s !== 'qa'; $('#vs-draft').hidden = s !== 'draft';
+    $('#vs-letter-p').hidden = s !== 'letter';
   }
+  /* ---------- письмо без резюме ---------- */
+  var lt = { id: null };
+  function skillMode() { var c = document.querySelector('input[name="skm"]:checked'); return c ? c.value : 'data'; }
+  function openLetterPanel() {
+    lt = { id: null };
+    $('#vs-letter-out').hidden = true; $('#vs-letter-qs').innerHTML = ''; $('#vs-letter-warn').hidden = true;
+    $('#vs-letter-go').textContent = 'Написать письмо'; $('#vs-letter-go').disabled = false; $('#vs-letter-go').hidden = false;
+    showStep('letter');
+  }
+  function renderLetterQs(list) {
+    $('#vs-letter-qs').innerHTML = '<p class="hint">Пара ответов про пробелы — и письмо станет точнее. Пустые пропустим, эти ответы сохранятся для следующих вакансий.</p>' +
+      list.map(function (q, i) {
+        return '<li><div class="qa-q">' + esc(q.question) + '</div><textarea class="field-in" rows="2" data-req="' + esc(q.req) + '"></textarea></li>';
+      }).join('') + '<div class="vs-actions"><button type="button" class="mini ghost" id="vs-letter-skipq">Написать без ответов</button><span class="sp"></span><button type="button" class="btn primary" id="vs-letter-goq">Ответить и написать</button></div>';
+    $('#vs-letter-go').hidden = true;
+  }
+  function generateLetter(extra) {
+    var body = Object.assign({ skills: skillMode() }, extra || {});
+    $('#vs-letter-go').disabled = true; $('#vs-letter-go').textContent = 'Пишу… около 30 с';
+    busy(true, 'Пишу письмо', 'letter');
+    return api('POST', '/api/vacancies/' + vs.id + '/letter', body).then(function (r) {
+      busy(false); $('#vs-letter-go').disabled = false; $('#vs-letter-go').hidden = false; $('#vs-letter-go').textContent = 'Написать письмо';
+      if (r.needs_answers) { renderLetterQs(r.needs_answers); return; }
+      showLetter(r);
+    }).catch(function (err) { busy(false); $('#vs-letter-go').disabled = false; $('#vs-letter-go').textContent = 'Написать письмо'; toast(err.message); });
+  }
+  function showLetter(d) {
+    lt.id = d.id; $('#vs-letter-qs').innerHTML = ''; $('#vs-letter-go').hidden = false;
+    var sk = d.skills || {}, warn = [];
+    if (sk.mode === 'all' && (sk.claimed || []).length) warn.push('В письме утверждается без подтверждения в фактах: ' + sk.claimed.join('; ') + '. Будьте готовы подтвердить это на собеседовании.');
+    if ((sk.skipped || []).length) warn.push('Не вошло в письмо: ' + sk.skipped.join('; ') + '.');
+    $('#vs-letter-warn').hidden = !warn.length; $('#vs-letter-warn').textContent = warn.join(' ');
+    $('#vs-lt').value = d.letter || ''; counter($('#vs-lt'), $('#vs-lt-c'));
+    $('#vs-letter-out').hidden = false;
+  }
+  $('#vs-letter-open').addEventListener('click', openLetterPanel);
+  $('#vs-letter-back').addEventListener('click', function () { showStep(vs.data && vs.data.drafts && vs.data.drafts.length ? 'draft' : 'empty'); });
+  $('#vs-letter-go').addEventListener('click', function () { generateLetter({}); });
+  $('#vs-letter-p').addEventListener('click', function (e) {
+    if (e.target.id === 'vs-letter-skipq') generateLetter({ skip_questions: true });
+    if (e.target.id === 'vs-letter-goq') {
+      var answers = []; $$('#vs-letter-qs [data-req]').forEach(function (t) { if (t.value.trim()) answers.push({ req: t.dataset.req, text: t.value.trim() }); });
+      generateLetter({ answers: answers, skip_questions: true });
+    }
+    if (e.target.id === 'vs-letter-again') generateLetter({});
+  });
+  $('#vs-lt').addEventListener('input', function () { counter($('#vs-lt'), $('#vs-lt-c')); });
+  function saveLetterToApp() {
+    if (!lt.id) return Promise.reject(new Error('Сначала напишите письмо'));
+    return api('PATCH', '/api/drafts/' + lt.id, { letter: $('#vs-lt').value }).then(function () {
+      return api('POST', '/api/drafts/' + lt.id + '/letter-to-app');
+    });
+  }
+  $('#vs-letter-save').addEventListener('click', function () {
+    saveLetterToApp().then(function (a) { toast('Письмо в отклике «' + a.role + '». Резюме — основное.'); loadApps(); loadVac(); })
+      .catch(function (err) { toast(err.message); });
+  });
+  $('#vs-letter-open-site').addEventListener('click', function () {
+    var link = vs.data && (vs.data.vacancy.apply_url || vs.data.vacancy.url);
+    var win = window.open('about:blank', '_blank');
+    saveLetterToApp().then(function (a) {
+      if (win && link) win.location = link; else if (win) win.close();
+      toast('Письмо сохранено. Расширение заполнит форму.'); loadApps(); loadVac();
+    }).catch(function (err) { if (win) win.close(); toast(err.message); });
+  });
   function closeVacancy() { $('#vsheet').hidden = true; $('#scrim').hidden = true; vs.id = null; if (!$('#v-vac').hidden) loadVac(); }
   $('#vs-close').addEventListener('click', closeVacancy);
 
@@ -540,19 +834,30 @@
   });
 
   var busyTimer = null;
-  function busy(on, text) {
+  var HINTS = {
+    read: ['Открываю страницу вакансии', 'Убираю меню и лишнее', 'Собираю требования'],
+    analyze: ['Выписываю требования', 'Ищу подтверждения в ваших фактах', 'Отмечаю пробелы', 'Готовлю вопросы по пробелам'],
+    draft: ['Подбираю факты под требования', 'Переписываю «О себе»', 'Расставляю цифры и результаты', 'Пишу письмо', 'Проверяю на ATS', 'Верстаю лист'],
+    letter: ['Читаю требования', 'Подбираю два сильных факта', 'Пишу письмо', 'Сокращаю до сути']
+  };
+  function busy(on, text, kind) {
     clearInterval(busyTimer);
     $('#vs-busy').hidden = !on;
     if (!on) return;
-    var t0 = Date.now();
-    var tick = function () { var s = Math.round((Date.now() - t0) / 1000); $('#vs-busy-t').textContent = text + (s > 2 ? ' ' + Math.floor(s / 60) + ':' + pad(s % 60) : ''); };
+    var t0 = Date.now(), hints = HINTS[kind] || HINTS.draft, hi = -1;
+    var tick = function () {
+      var s = Math.round((Date.now() - t0) / 1000);
+      $('#vs-busy-t').textContent = text + (s > 2 ? ' · ' + Math.floor(s / 60) + ':' + pad(s % 60) : '');
+      var n = Math.min(hints.length - 1, Math.floor(s / 5));
+      if (n !== hi) { hi = n; $('#vs-busy-h').innerHTML = '<span>' + esc(hints[n]) + '…</span>'; }
+    };
     tick(); busyTimer = setInterval(tick, 1000);
   }
 
   /* --- шаг 1: требования и уточнения --- */
   var LV = { strong: 'есть', partial: 'частично', gap: 'нет в резюме' };
   $('#vs-analyze').addEventListener('click', function () {
-    busy(true, 'Разбираю требования вакансии…');
+    busy(true, 'Разбираю требования', 'analyze');
     api('POST', '/api/vacancies/' + vs.id + '/analyze').then(function (r) {
       busy(false);
       vs.data.vacancy.analysis = r.requirements; vs.data.vacancy.answers = r.answers || {};
@@ -616,6 +921,14 @@
         (x.request ? ' · «' + esc(x.request.slice(0, 40)) + (x.request.length > 40 ? '…' : '') + '»' : '') + '</option>';
     }).join('');
     $('#vs-changes').textContent = dr.changes ? 'Что подстроено: ' + dr.changes : '';
+    var at = dr.ats || {};
+    $('#vs-ats').hidden = at.score == null;
+    if (at.score != null) {
+      var iss = (at.issues || []).filter(function (i) { return i.severity !== 'low'; }).slice(0, 4);
+      $('#vs-ats').innerHTML = '<b class="score ' + (at.score >= 80 ? 'hi' : at.score >= 60 ? 'mid' : '') + '">ATS ' + at.score + '</b> ' +
+        esc((at.summary || '').replace(/^Проверка резюме:\s*\d+\/100:?\s*/, '')) +
+        (iss.length ? '<ul>' + iss.map(function (i) { return '<li>' + esc(i.message) + (i.fix ? ' <span class="hint">' + esc(i.fix) + '</span>' : '') + '</li>'; }).join('') + '</ul>' : '');
+    }
     $('#vs-frame').src = '/api/drafts/' + dr.id + '/html';
     $('#vs-frame').onload = function () { fitPaper($('#vs-paper')); };
     $('#vs-letter').value = dr.letter || ''; $('#vs-short').value = dr.letter_short || '';
@@ -652,7 +965,7 @@
   });
 
   function makeDraft(body, label) {
-    busy(true, label);
+    busy(true, label, 'draft');
     return api('POST', '/api/vacancies/' + vs.id + '/draft', body).then(function (dr) {
       busy(false);
       if (body.answers) vs.data.vacancy.answers = body.answers;
@@ -661,12 +974,12 @@
     }).catch(function (e) { busy(false); toast('Не получилось: ' + e.message); });
   }
   $('#vs-make').addEventListener('click', function () {
-    makeDraft({ request: $('#vs-wish').value.trim(), answers: collectAnswers() }, 'Пишу резюме и письмо под вакансию — обычно до минуты…');
+    makeDraft({ request: $('#vs-wish').value.trim(), answers: collectAnswers() }, 'Собираю резюме и письмо — до минуты');
   });
   $('#vs-redo').addEventListener('click', function () {
     var req = $('#vs-req').value.trim();
     if (!req) { $('#vs-req').focus(); toast('Напишите, что изменить'); return; }
-    makeDraft({ request: req, from_id: vs.draft.id }, 'Переделываю по вашей просьбе…');
+    makeDraft({ request: req, from_id: vs.draft.id }, 'Переделываю по вашей просьбе');
   });
   $('#vs-req').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('#vs-redo').click(); });
   $('#vs-save-l').addEventListener('click', function () {
@@ -746,6 +1059,7 @@
       }).join('');
     });
     $('#rlist').innerHTML = html || '<div class="state"><strong>Резюме нет</strong>Загрузите PDF или DOCX.</div>';
+    if (animOnce('res')) JH.stagger($('#rlist'));
   }
   var curRes = null;
   $('#rlist').addEventListener('click', function (e) {
@@ -811,6 +1125,24 @@
       $('#src-json').value = JSON.stringify(src, null, 1);
     });
   }
+  var SP = [['candidate', 'Кто вы: опыт, сильные кейсы с цифрами, образование', 4], ['roles', 'Целевые роли', 2],
+    ['maybe_roles', 'Роли «возможно»', 2], ['bad_roles', 'Не подходят', 2], ['grade', 'Грейд и опыт', 2],
+    ['domains_good', 'Хорошие домены', 2], ['domains_bad', 'Плохие домены', 2], ['company', 'Какая компания и где', 2]];
+  function loadSearchProfile() {
+    api('GET', '/api/search-profile').then(function (p) {
+      $('#sp-form').innerHTML = SP.map(function (f) {
+        return '<div class="f wide"><label for="sp-' + f[0] + '">' + f[1] + '</label><textarea id="sp-' + f[0] + '" rows="' + f[2] + '">' + esc(p[f[0]] || '') + '</textarea></div>';
+      }).join('');
+    });
+  }
+  $('#save-sp').addEventListener('click', function () {
+    var d = {}; SP.forEach(function (f) { d[f[0]] = $('#sp-' + f[0]).value; });
+    var b = this; b.classList.add('busy');
+    api('PUT', '/api/search-profile', d).then(function () {
+      $('#sp-st').textContent = 'Сохранено. Новые вакансии оценятся по нему; старые — кнопкой «Уточнить по тексту» в ленте.';
+      toast('Профиль поиска сохранён');
+    }).catch(function (e) { toast(e.message); }).finally(function () { b.classList.remove('busy'); });
+  });
   var TASKS = { tailor: 'Резюме и письмо под вакансию', questions: 'Ответы на вопросы работодателя', analyze: 'Разбор требований',
     letter: 'Письма для массового отклика', master: 'Сборка мастер-резюме', edit: 'Правка мастер-резюме запросом' };
   function loadAI() {
@@ -852,13 +1184,14 @@
   });
 
   /* ---------- старт ---------- */
-  Promise.all([loadProfileData(), loadResumesData(), loadVacStats()]).then(loadApps).catch(function (e) {
+  JH.skel($('#list'), 5);
+  Promise.all([loadProfileData(), loadResumesData(), loadVacStats()]).then(function () { anim.apps = true; return loadApps(); }).catch(function (e) {
     $('#lede').textContent = 'Сервер не отвечает: ' + e.message;
-  });
-  var tab = 'apps'; try { tab = localStorage.getItem('jh.tab') || 'apps'; } catch (e) {}
+  }).then(JH.hideSplash);
+  var tab = 'today'; try { tab = localStorage.getItem('jh.tab') || 'today'; } catch (e) {}
   var fromHash = location.hash.replace('#', '');
-  if (['apps', 'vac', 'res', 'prof'].indexOf(fromHash) !== -1) tab = fromHash;
+  if (['today', 'apps', 'vac', 'kb', 'res', 'prof'].indexOf(fromHash) !== -1) tab = fromHash;
   showTab(tab);
   // данные могли поменяться из расширения
-  window.addEventListener('focus', function () { loadApps(); if (!$('#v-vac').hidden) loadVac(); });
+  window.addEventListener('focus', function () { loadApps(); if (!$('#v-vac').hidden) loadVac(); if (!$('#v-today').hidden) loadToday(); });
 })();

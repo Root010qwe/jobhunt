@@ -7,7 +7,7 @@ from urllib.parse import quote, urljoin
 
 from playwright.async_api import async_playwright
 
-from . import db
+from . import connectors, db, fit, hh, jobs
 from .brands import brand
 
 SOURCES = Path(__file__).with_name("sources.json")
@@ -67,7 +67,70 @@ HH_JS = r"""
 
 
 def load_sources():
-    return json.loads(SOURCES.read_text(encoding="utf-8"))
+    config = json.loads(SOURCES.read_text(encoding="utf-8"))
+    config.setdefault("connectors", json.loads(
+        Path(connectors.__file__).with_name("catalog.json").read_text(encoding="utf-8")))
+    return config
+
+
+def source_health():
+    """Last observed result for each configured career feed and browser fallback."""
+    config = load_sources()
+    sources = {c["name"]: c for c in config.get("companies", [])}
+    sources.update({c["name"]: c for c in config.get("connectors", [])})
+    if config.get("hh", {}).get("enabled"):
+        sources["hh.ru"] = {"type": "hh"}
+    return [{"name": name, "type": c.get("type", "browser"),
+             "enabled": c.get("enabled", True),
+             **(db.kv_get("source_health:" + name) or {"status": "not_run"})}
+            for name, c in sources.items()]
+
+
+def _health(name, **result):
+    db.kv_set("source_health:" + name, {"checked_at": db.now(), **result})
+
+
+def _candidate(item, kw):
+    title = item.get("title", "")
+    meta = " · ".join(str(x) for x in (item.get("department"), item.get("city"),
+                      item.get("raw_experience"), "удалённо" if item.get("remote") else "") if x)
+    if not any(_has(title.lower(), w) for w in kw["include"]):
+        return None
+    if fit.rule_check(title, item.get("company", ""), meta):
+        return None
+    return {**item, "meta": meta, "experience": item.get("raw_experience", ""),
+            "ext_id": item.get("external_id", ""), "watch": 1, "score": 15,
+            "snippet": item.get("department", "")}
+
+
+async def crawl_connector(source, client, kw, sem, log):
+    """Read a structured feed and fetch text only for eligible roles."""
+    async with sem:
+        try:
+            items = await connectors.fetch(source, client)
+            accepted, detail_errors = [], []
+            for item in items:
+                candidate = _candidate(item, kw)
+                if candidate is None:
+                    continue
+                if not candidate.get("description"):
+                    try:
+                        candidate["description"] = await connectors.fetch_detail(source, item, client)
+                    except Exception as exc:
+                        detail_errors.append(str(exc).splitlines()[0][:160])
+                candidate["source"] = source["name"]
+                accepted.append(candidate)
+            status = "warning" if not items or detail_errors else "ok"
+            _health(source["name"], status=status, fetched=len(items), accepted=len(accepted),
+                    detail_errors=len(detail_errors), error=detail_errors[0] if detail_errors else
+                    ("Источник вернул пустой список" if not items else ""))
+            log.append(f"{source['name']}: API {len(items)}, после правил {len(accepted)}")
+            return accepted
+        except Exception as exc:
+            error = str(exc).splitlines()[0][:200]
+            _health(source["name"], status="error", error=error, fetched=0, accepted=0)
+            log.append(f"{source['name']}: ошибка API {error}")
+            return []
 
 
 def _has(text, word):
@@ -101,23 +164,22 @@ def clean_title(title):
 
 
 def norm_url(url):
-    return url.split("#")[0].rstrip("/")
+    return jobs.norm_url(url)
 
 
 def save(found, log):
-    new = 0
-    ts = db.now()
+    """Вакансии из всех источников → одна запись на вакансию, ссылки — размещениями. Возвращает id новых."""
+    new_ids = []
     for v in found:
-        url = norm_url(v["url"])
-        ex = db.one("SELECT id FROM vacancies WHERE url=? OR (company=? AND title=?)", (url, v["company"], v["title"]))
-        if ex:
-            db.run("UPDATE vacancies SET last_seen=? WHERE id=?", (ts, ex["id"]))
+        try:
+            vid, created = jobs.upsert(v)
+        except Exception as e:  # noqa: BLE001
+            log.append(f"сохранение: {str(e)[:100]}")
             continue
-        db.run("INSERT INTO vacancies(source,company,brand,title,url,meta,score,watch,state,found_at,last_seen) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-               (v["source"], v["company"], brand(v["company"]), v["title"], url, v.get("meta", ""), v["score"], v.get("watch", 0), "new", ts, ts))
-        new += 1
+        if created:
+            new_ids.append(vid)
     mark_applied()
-    return new
+    return new_ids
 
 
 def fill_brands():
@@ -129,19 +191,22 @@ def fill_brands():
 
 
 def mark_applied():
-    """Вакансии, на которые уже есть отклик в трекере, не показываем как новые."""
-    links = {norm_url(a["link"]): a["id"] for a in db.q("SELECT id, link FROM applications WHERE link!=''")}
-    hh_ids = {m.group(1) for l in links for m in [re.search(r"hh\.ru/vacancy/(\d+)", l)] if m}
-    for v in db.q("SELECT id, url FROM vacancies WHERE state IN ('new','saved')"):
-        u = norm_url(v["url"])
-        m = re.search(r"hh\.ru/vacancy/(\d+)", u)
-        if u in links or (m and m.group(1) in hh_ids):
-            db.run("UPDATE vacancies SET state='applied' WHERE id=?", (v["id"],))
+    """Вакансии, на которые уже есть отклик (по любой из её ссылок), не показываем как новые."""
+    links = {jobs.norm_url(a["link"]): a for a in db.q("SELECT id, link, status, vacancy_id FROM applications WHERE link!=''")}
+    hh_ids = {jobs.hh_id(l): a for l, a in links.items() if jobs.hh_id(l)}
+    for p in db.q("SELECT p.vacancy_id, p.url, v.state FROM postings p JOIN vacancies v ON v.id=p.vacancy_id WHERE v.state IN ('new','saved','seen')"):
+        a = links.get(p["url"]) or hh_ids.get(jobs.hh_id(p["url"]) or "-")
+        if not a:
+            continue
+        if not a["vacancy_id"]:
+            db.run("UPDATE applications SET vacancy_id=? WHERE id=?", (p["vacancy_id"], a["id"]))
+        if a["status"] not in ("ready", "skipped"):
+            db.run("UPDATE vacancies SET state='applied' WHERE id=?", (p["vacancy_id"],))
 
 
 async def crawl_company(ctx, comp, kw, sem, log):
     urls = [comp["url"]] + comp.get("extra", [])
-    res = []
+    res, errors, fetched = [], [], 0
     for u in urls:
         async with sem:
             page = await ctx.new_page()
@@ -154,89 +219,130 @@ async def crawl_company(ctx, comp, kw, sem, log):
                     await page.wait_for_timeout(700)
                 items = await page.evaluate(EXTRACT_JS, comp["pattern"])
             except Exception as e:  # noqa: BLE001
-                log.append(f"{comp['name']}: ошибка {str(e).splitlines()[0][:120]}")
+                errors.append(str(e).splitlines()[0][:120])
+                log.append(f"{comp['name']}: ошибка {errors[-1]}")
                 items = []
             finally:
                 await page.close()
+        fetched += len(items)
         for it in items:
             it["title"] = clean_title(it["title"])
             s = score(it["title"], it["meta"], kw)
             if s >= 0:
                 res.append({**it, "source": comp["name"], "company": comp["name"], "score": s + 5, "watch": 1})
+    _health(comp["name"], status="warning" if errors or not fetched else "ok", fetched=fetched,
+            accepted=len(res), error=errors[0] if errors else ("Источник вернул пустой список" if not fetched else ""))
     log.append(f"{comp['name']}: подходящих {len(res)}")
     return res
 
 
+EXP_LABEL = {"noExperience": "без опыта", "between1And3": "1–3 года", "between3And6": "3–6 лет", "moreThan6": "от 6 лет"}
+
+
+def _salary_text(sal):
+    if not sal:
+        return ""
+    a, b = sal.get("from"), sal.get("to")
+    rng = f"{a:,}–{b:,}" if a and b else f"от {a:,}" if a else f"до {b:,}" if b else ""
+    return (rng.replace(",", " ") + " ₽") if rng else ""
+
+
 async def crawl_hh(ctx, cfg, kw, watch, sem, log):
+    """Выдача hh через встроенный JSON страниц (app/hh.py): без браузера, с id работодателя и IT-аккредитацией."""
     res = []
 
     async def one(qtext, exp, area, pg, employer=False):
-        # employer=True: все вакансии работодателя (поиск по названию компании), роль отберёт фильтр
-        field = "&search_field=company_name" if employer else ""
-        url = (f"https://hh.ru/search/vacancy?text={quote(qtext)}{field}&area={area}&experience={exp}"
-               f"&order_by=publication_time&search_period=30&items_on_page=100&page={pg}")
-        async with sem:
-            page = await ctx.new_page()
-            try:
-                await page.goto(url, timeout=40000, wait_until="domcontentloaded")
-                await page.wait_for_timeout(2500)
-                items = await page.evaluate(HH_JS)
-            except Exception as e:  # noqa: BLE001
-                log.append(f"hh «{qtext}»: ошибка {str(e).splitlines()[0][:100]}")
-                items = []
-            finally:
-                await page.close()
-        exp_label = "без опыта" if exp == "noExperience" else "1–3 года"
+        try:
+            async with sem:
+                items = await hh.search(qtext, area=area, experience=exp, page=pg, employer_name_only=employer)
+        except Exception as e:  # noqa: BLE001
+            log.append(f"hh «{qtext}»: ошибка {str(e).splitlines()[0][:100]}")
+            return
         for it in items:
-            s = score(it["title"], it["meta"], kw)
+            meta = " · ".join(x for x in [EXP_LABEL.get(it.get("experience"), ""), _salary_text(it.get("salary")),
+                                          ", ".join(it.get("work_format") or []), it.get("area", "")] if x)
+            s = score(it["title"], meta, kw)
             if s < 0:
                 continue
             w = int(employer or any(x.lower() in it["company"].lower() for x in watch))
-            parts = []
-            for x in [exp_label] + re.split(r"\s*·\s*|\n", it["meta"]):
-                x = re.sub(r"^Опыт\s+", "", x.strip())
-                if x and x.lower() not in (y.lower() for y in parts):
-                    parts.append(x)
-            res.append({**it, "meta": " · ".join(parts), "source": "hh.ru",
-                        "score": s + (8 if w else 0) + (3 if exp == "noExperience" else 0), "watch": w})
+            sal = it.get("salary") or {}
+            res.append({"url": it["url"], "title": it["title"], "company": it["company"], "meta": meta, "source": "hh.ru",
+                        "score": s + (8 if w else 0), "watch": w, "hh_id": it["id"], "city": it.get("area", ""),
+                        "experience": it.get("experience", ""), "employer_id": it.get("employer_id", ""),
+                        "it_accredited": it.get("it_accredited"), "salary_from": sal.get("from"), "salary_to": sal.get("to"),
+                        "alt_url": it.get("apply_alternate_url", "")})
 
-    jobs = [one(qt, exp, area, pg) for qt in cfg["queries"] for exp in cfg["experience"]
-            for area in cfg["area"] for pg in range(cfg.get("pages", 1))]
-    jobs += [one(name, exp, area, 0, employer=True) for name in cfg.get("employers", [])
-             for exp in cfg["experience"] for area in cfg["area"]]
-    await asyncio.gather(*jobs)
+    jobs_ = [one(qt, exp, area, pg) for qt in cfg["queries"] for exp in cfg["experience"]
+             for area in cfg["area"] for pg in range(cfg.get("pages", 1))]
+    jobs_ += [one(name, exp, area, 0, employer=True) for name in cfg.get("employers", [])
+              for exp in cfg["experience"] for area in cfg["area"]]
+    await asyncio.gather(*jobs_)
     uniq = {}
     for r in res:
-        uniq.setdefault(norm_url(r["url"]), r)
+        uniq.setdefault(r["hh_id"], r)
     log.append(f"hh.ru: подходящих {len(uniq)}")
     return list(uniq.values())
 
 
 async def crawl(only=None):
-    """only: список названий компаний (или 'hh.ru') — обойти только их."""
+    """Career feeds first; browser-only sites and hh are supplementary sources."""
     src = load_sources()
-    kw = src["keywords"]
-    log = []
+    kw, log, found = src["keywords"], [], []
     run_id = db.run("INSERT INTO runs(started_at) VALUES(?)", (db.now(),))
-    found = []
-    async with async_playwright() as p:
-        browser = await p.chromium.launch()
-        ctx = await browser.new_context(locale="ru-RU", user_agent=UA, ignore_https_errors=True,
-                                        viewport={"width": 1366, "height": 900})
-        sem = asyncio.Semaphore(6)
-        tasks = [crawl_company(ctx, c, kw, sem, log) for c in src["companies"] if not only or c["name"] in only]
-        if src["hh"]["enabled"] and (not only or "hh.ru" in only):
-            tasks.append(crawl_hh(ctx, src["hh"], kw, src.get("watchlist_hh", []), sem, log))
-        for r in await asyncio.gather(*tasks, return_exceptions=True):
-            if isinstance(r, Exception):
-                log.append(f"сбой: {r}")
-            else:
-                found.extend(r)
-        await browser.close()
-    new = save(found, log)
-    db.run("UPDATE runs SET finished_at=?, found=?, new=?, log=? WHERE id=?",
-           (db.now(), len(found), new, "\n".join(sorted(log)), run_id))
-    return {"found": len(found), "new": new, "log": sorted(log)}
+    new_ids = []
+    try:
+        configured = {c["name"] for c in src.get("connectors", [])}
+        feeds = [c for c in src.get("connectors", []) if c.get("enabled", True)
+                 and (not only or c["name"] in only)]
+        async with connectors.public_client() as client:
+            sem = asyncio.Semaphore(4)
+            for result in await asyncio.gather(*(crawl_connector(c, client, kw, sem, log) for c in feeds)):
+                found.extend(result)
+        # Persist company URLs before hh so company listings become canonical.
+        new_ids.extend(save(found, log))
+        browser_sources = [c for c in src.get("companies", []) if c["name"] not in configured
+                           and c.get("enabled", True) and (not only or c["name"] in only)]
+        supplemental = []
+        if browser_sources:
+            async with async_playwright() as playwright:
+                browser = await playwright.chromium.launch()
+                try:
+                    ctx = await browser.new_context(locale="ru-RU", user_agent=UA,
+                                                    viewport={"width": 1366, "height": 900})
+                    sem = asyncio.Semaphore(4)
+                    results = await asyncio.gather(*(crawl_company(ctx, c, kw, sem, log)
+                                                     for c in browser_sources), return_exceptions=True)
+                    for source, result in zip(browser_sources, results):
+                        if isinstance(result, Exception):
+                            _health(source["name"], status="error", error=str(result)[:200])
+                            log.append(f"{source['name']}: {str(result)[:200]}")
+                        else:
+                            supplemental.extend(result)
+                finally:
+                    await browser.close()
+        if src.get("hh", {}).get("enabled") and (not only or "hh.ru" in only):
+            before = len(log)
+            result = await crawl_hh(None, src["hh"], kw, src.get("watchlist_hh", []), asyncio.Semaphore(3), log)
+            supplemental.extend(result)
+            errors = [line for line in log[before:] if "ошибка" in line]
+            _health("hh.ru", status="warning" if errors or not result else "ok", fetched=len(result),
+                    accepted=len(result), error=errors[0] if errors else "")
+        new_ids.extend(save(supplemental, log))
+        found.extend(supplemental)
+        cut = fit.apply_rules(new_ids)
+        from . import enrich
+        # Text-based scoring: no title-only recommendation can enter the fit bucket.
+        er = await enrich.run(ids=new_ids, limit=80, rescore=False)
+        sc = await asyncio.to_thread(fit.score, new_ids, True)
+        log.append(f"Отбор: правилами {cut}, дочитано {er.get('enriched', 0)}, оценено {sc['scored']}")
+        log.extend(f"Оценка: {error}" for error in sc.get("errors", []))
+        return {"found": len(found), "new": len(new_ids), "log": log}
+    except Exception as exc:
+        log.append(f"Сбой обхода: {str(exc)[:200]}")
+        raise
+    finally:
+        db.run("UPDATE runs SET finished_at=?, found=?, new=?, log=? WHERE id=?",
+               (db.now(), len(found), len(new_ids), "\n".join(log), run_id))
 
 
 DESC_JS = r"""

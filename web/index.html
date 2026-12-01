@@ -4,26 +4,58 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JobHunt — отклики, резюме, вакансии</title>
+<meta name="description" content="JobHunt — личный штаб поиска работы. Автор: gonov.">
+<meta name="author" content="gonov">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geologica:wght@500;700&family=IBM+Plex+Mono:wght@400;500&family=Onest:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="tracker.css">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="polish.css">
+<script src="fx.js"></script>
 </head>
 <body>
+<div class="splash" id="splash" aria-hidden="true">
+  <div class="splash-in"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lgs" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3F63E0"/><stop offset="1" stop-color="#1E9AA5"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lgs)"/><circle class="r1" cx="16" cy="16" r="9" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="2"/><circle class="r2" cx="16" cy="16" r="4.5" fill="none" stroke="#fff" stroke-width="2"/><circle class="r3" cx="16" cy="16" r="1.6" fill="#fff"/></svg>
+    <div class="splash-name">JobHunt</div>
+    <div class="splash-by">by gonov</div>
+  </div>
+</div>
 <nav class="nav">
   <div class="nav-in">
-    <span class="brand">JobHunt</span>
+    <a class="brand" href="#" title="JobHunt by gonov"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lgn" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3F63E0"/><stop offset="1" stop-color="#1E9AA5"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lgn)"/><circle class="r1" cx="16" cy="16" r="9" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="2"/><circle class="r2" cx="16" cy="16" r="4.5" fill="none" stroke="#fff" stroke-width="2"/><circle class="r3" cx="16" cy="16" r="1.6" fill="#fff"/></svg><span>JobHunt</span></a>
     <div class="tabs" role="tablist">
+      <span class="tab-ind" id="tab-ind" aria-hidden="true"></span>
+      <button role="tab" data-tab="today" aria-selected="false">Сегодня <span class="n badge" id="n-today"></span></button>
       <button role="tab" data-tab="apps" aria-selected="true">Отклики <span class="n" id="n-apps"></span></button>
       <button role="tab" data-tab="vac" aria-selected="false">Куда откликнуться <span class="n badge" id="n-vac"></span></button>
+      <button role="tab" data-tab="kb" aria-selected="false">Обо мне <span class="n badge" id="n-kb"></span></button>
       <button role="tab" data-tab="res" aria-selected="false">Резюме <span class="n" id="n-res"></span></button>
       <button role="tab" data-tab="prof" aria-selected="false">Профиль и бот</button>
+    </div>
+    <div class="nav-r">
+      <button type="button" class="icon-btn" id="keys-open" title="Горячие клавиши (?)" aria-label="Горячие клавиши">⌘</button>
+      <button type="button" class="icon-btn theme" id="theme" aria-label="Тема"><span class="ic-auto">◐</span><span class="ic-light">☀</span><span class="ic-dark">☾</span></button>
+      <a class="by" href="https://github.com/Root010qwe/jobhunt" target="_blank" rel="noopener">by <b>gonov</b></a>
     </div>
   </div>
 </nav>
 
 <!-- ===== Отклики ===== -->
+<!-- ===== Сегодня: готовые пакеты ===== -->
+<main class="wrap view" id="v-today" hidden>
+  <header class="top">
+    <div>
+      <h1>Сегодня</h1>
+      <p class="lede" id="today-lede">Лучшие вакансии с уже собранным резюме и письмом. Проверьте и подайте на сайте компании.</p>
+    </div>
+    <button type="button" class="btn primary" id="today-prep">Подготовить ещё</button>
+  </header>
+  <p class="run-st" id="today-st"></p>
+  <div class="tlist" id="tlist"></div>
+</main>
+
 <main class="wrap view" id="v-apps">
   <header class="top">
     <div>
@@ -32,6 +64,12 @@
     </div>
     <button type="button" class="btn primary" id="add">Добавить отклик</button>
   </header>
+  <section class="kpis" id="kpis" aria-label="Сводка">
+    <div class="kpi"><span class="kv" id="k-total">0</span><span class="kl">откликов всего</span></div>
+    <div class="kpi"><span class="kv" id="k-active">0</span><span class="kl">в процессе</span></div>
+    <div class="kpi"><span class="kv"><span id="k-conv">0</span><small>%</small></span><span class="kl">дошли до интервью</span></div>
+    <div class="kpi accent"><span class="kv" id="k-offer">0</span><span class="kl" id="k-offer-l">офферов</span></div>
+  </section>
   <section class="funnel" aria-label="Воронка откликов">
     <div class="bar" id="bar" aria-hidden="true"></div>
     <div class="chips" id="chips" role="group" aria-label="Фильтр по статусу"></div>
@@ -65,10 +103,28 @@
   <header class="top">
     <div>
       <h1>Куда откликнуться</h1>
-      <p class="lede" id="vac-lede">Свежие вакансии junior и 1–3 года с hh.ru и карьерных сайтов. <span class="run-st" id="run-st"></span></p>
+      <p class="lede" id="vac-lede">Отобраны по тексту под ваш профиль. Одна вакансия — одна строка, сколько бы у неё ни было ссылок. <span class="run-st" id="run-st"></span></p>
     </div>
     <button type="button" class="btn primary" id="crawl">Обновить сейчас</button>
   </header>
+  <form class="addurl" id="addurl">
+    <label for="addurl-in" class="lbl">Добавить вакансию по ссылке</label>
+    <div class="addurl-row">
+      <input class="field-in" type="url" id="addurl-in" placeholder="https://career.ozon.ru/vacancy/… или hh.ru/vacancy/…" required>
+      <button type="submit" class="btn">Добавить</button>
+    </div>
+    <p class="hint" id="addurl-st">Если вакансия уже есть (например, с hh), ссылка привяжется к ней, дубля не будет.</p>
+  </form>
+  <div class="buckets" role="tablist" aria-label="Насколько подходит">
+    <button type="button" role="tab" data-b="fit" aria-selected="true">Подходит <span class="n" id="nb-fit"></span></button>
+    <button type="button" role="tab" data-b="maybe" aria-selected="false">Возможно <span class="n" id="nb-maybe"></span></button>
+    <button type="button" role="tab" data-b="no" aria-selected="false">Отсеяно <span class="n" id="nb-no"></span></button>
+    <button type="button" role="tab" data-b="unscored" aria-selected="false" hidden id="b-unscored">Не оценено <span class="n" id="nb-unscored"></span></button>
+    <span class="sp"></span>
+    <span class="run-st" id="score-st"></span>
+    <button type="button" class="mini" id="score-go" hidden>Оценить</button>
+    <button type="button" class="mini" id="enrich-go" title="Дочитать тексты лучших вакансий и переоценить по тексту">Уточнить по тексту</button>
+  </div>
   <div class="toolbar">
     <div class="search">
       <label for="vq" class="lbl">Поиск</label>
@@ -78,6 +134,7 @@
       <label for="vstate" class="lbl">Показать</label>
       <select class="field-in" id="vstate">
         <option value="new">Новые</option>
+        <option value="active">Новые и в работе</option>
         <option value="saved">В работе</option>
         <option value="applied">Откликнулся</option>
         <option value="hidden">Скрытые</option>
@@ -89,6 +146,7 @@
       <select class="field-in" id="vcompany"><option value="">Все компании</option></select>
     </div>
     <label class="check tgl"><input type="checkbox" id="vwatch"> Только мои компании</label>
+    <label class="check tgl"><input type="checkbox" id="vsite"> Есть сайт компании</label>
   </div>
   <div class="queue-bar">
     <button type="button" class="mini" id="pick-fit">Выбрать все подходящие</button>
@@ -104,6 +162,27 @@
     <button type="button" class="mini ghost" id="pick-none">Сбросить</button>
     <button type="button" class="btn primary" id="bulk-go">Массовый отклик</button>
   </div>
+</main>
+
+<!-- ===== Обо мне: база знаний ===== -->
+<main class="wrap view" id="v-kb" hidden>
+  <header class="top">
+    <div>
+      <h1>Обо мне</h1>
+      <p class="lede">Единая база фактов: из неё собираются резюме, письма и ответы на анкеты. Новое из чатов и уточнений попадает во «Входящие» — подтвердите или отклоните.</p>
+    </div>
+  </header>
+  <section class="card">
+    <h2 class="h2">Добавить факт</h2>
+    <form id="kq-form" class="addurl-row"><input class="field-in" id="kq-text" placeholder="Например: заняла 2 место на продуктовом хакатоне банка" required><button class="btn primary" type="submit">Добавить</button></form>
+    <div id="kq-box"></div>
+  </section>
+  <section class="card"><h2 class="h2">Нужен ваш ответ <span class="n" id="kb-n-ask"></span></h2><div id="kb-ask"></div></section>
+  <section class="card"><h2 class="h2">Входящие <span class="n" id="kb-n-inbox"></span></h2><div id="kb-inbox"></div></section>
+  <section class="card"><h2 class="h2">База фактов</h2>
+    <div class="seg" id="kb-seg"><button data-s="confirmed" aria-selected="true">Подтверждено</button><button data-s="legend" aria-selected="false">Легенды</button><button data-s="never" aria-selected="false">Не говорить</button></div>
+    <div id="kb-facts"></div>
+  </section>
 </main>
 
 <!-- ===== Резюме ===== -->
@@ -130,7 +209,7 @@
       <div class="paper" id="m-paper"><iframe title="Мастер-резюме" id="m-frame"></iframe></div>
       <div class="master-side">
         <label class="lbl" for="m-req">Что поменять</label>
-        <textarea id="m-req" class="field-in" rows="4" placeholder="Например: добавь в навыки SQL на уровне JOIN и оконных функций; про IoT пиши «платформа мониторинга»"></textarea>
+        <textarea id="m-req" class="field-in" rows="4" placeholder="Например: добавь в навыки SQL на уровне JOIN и оконных функций; онбординг называй «активация новых пользователей»"></textarea>
         <button type="button" class="btn primary" id="m-edit">Изменить</button>
         <p class="hint" id="m-st"></p>
       </div>
@@ -148,6 +227,12 @@
     </div>
   </header>
   <form class="card form" id="pform"></form>
+  <section class="card">
+    <h2 class="h2">Кого ищет бот</h2>
+    <p class="hint">По этому описанию ИИ оценивает каждую вакансию от 0 до 100 и раскладывает ленту на «Подходит», «Возможно» и «Отсеяно». Пишите как рекрутеру: кто вы и что ищете.</p>
+    <div class="form" id="sp-form"></div>
+    <div class="actions"><button type="button" class="btn primary" id="save-sp">Сохранить и переоценить</button><span class="run-st" id="sp-st"></span></div>
+  </section>
   <section class="card">
     <h2 class="h2">Бот вакансий</h2>
     <div class="form">
@@ -242,7 +327,34 @@
       <div class="vs-empty" id="vs-empty">
         <div class="steps-h"><b>1</b> Требования и уточнения <span class="sp"></span><span>2 Резюме и письмо</span><span>3 Отклик</span></div>
         <p class="hint">Разберу, что просит вакансия и что из этого есть в вашем резюме. По пробелам спрошу: если вы это знаете, но в резюме не написано — добавлю в резюме и письмо.</p>
-        <button type="button" class="btn primary" id="vs-analyze">Разобрать требования</button>
+        <div class="vs-actions-row">
+          <button type="button" class="btn primary" id="vs-analyze">Разобрать требования</button>
+          <button type="button" class="btn" id="vs-letter-open" title="Только сопроводительное письмо, без резюме">Только письмо</button>
+        </div>
+      </div>
+      <div class="vs-letter" id="vs-letter-p" hidden>
+        <div class="steps-h"><span>Письмо без резюме</span> <span class="sp"></span><button type="button" class="lnk ghost" id="vs-letter-back">Назад</button></div>
+        <fieldset class="skm">
+          <legend class="lbl">Навыки</legend>
+          <label class="check"><input type="radio" name="skm" value="all"> Я владею всем, что здесь просят</label>
+          <label class="check"><input type="radio" name="skm" value="analyze"> Разобрать навыки детально (спрошу про пробелы)</label>
+          <label class="check"><input type="radio" name="skm" value="data" checked> Только по моим данным, без разбора</label>
+        </fieldset>
+        <div id="vs-letter-qs" class="qa"></div>
+        <div class="vs-actions">
+          <button type="button" class="btn primary" id="vs-letter-go">Написать письмо</button>
+        </div>
+        <div class="vs-letter-out" id="vs-letter-out" hidden>
+          <div class="vs-warn" id="vs-letter-warn" hidden></div>
+          <textarea id="vs-lt" class="field-in" rows="12"></textarea>
+          <div class="cnt" id="vs-lt-c"></div>
+          <div class="vs-actions">
+            <button type="button" class="mini ghost" id="vs-letter-again">Переписать</button>
+            <span class="sp"></span>
+            <button type="button" class="btn" id="vs-letter-save">Сохранить в отклик</button>
+            <button type="button" class="btn primary" id="vs-letter-open-site">Сохранить и открыть сайт →</button>
+          </div>
+        </div>
       </div>
       <div class="vs-qa" id="vs-qa" hidden>
         <div class="steps-h"><b>1</b> Требования и уточнения <span class="sp"></span><span>2 Резюме и письмо</span><span>3 Отклик</span></div>
@@ -266,6 +378,7 @@
             <button type="button" data-t="match" aria-selected="false">Требования</button>
           </div>
         </div>
+        <div class="vs-ats" id="vs-ats" hidden></div>
         <p class="vs-changes"><span id="vs-changes"></span> <button type="button" class="lnk ghost" id="vs-to-qa">Изменить ответы на уточнения</button></p>
         <div class="vs-pane" data-p="resume"><div class="paper" id="vs-paper"><iframe title="Резюме под вакансию" id="vs-frame"></iframe></div></div>
         <div class="vs-pane" data-p="letter" hidden>
@@ -290,7 +403,12 @@
           <button type="button" class="btn primary" id="vs-apply" title="Выбрать эту версию и открыть сайт вакансии — расширение заполнит форму">Откликнуться →</button>
         </div>
       </div>
-      <div class="vs-busy" id="vs-busy" hidden><div class="spin"></div><div id="vs-busy-t">Работаю…</div></div>
+      <div class="vs-busy" id="vs-busy" hidden>
+        <div class="think"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lgb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3F63E0"/><stop offset="1" stop-color="#1E9AA5"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lgb)"/><circle class="r1" cx="16" cy="16" r="9" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="2"/><circle class="r2" cx="16" cy="16" r="4.5" fill="none" stroke="#fff" stroke-width="2"/><circle class="r3" cx="16" cy="16" r="1.6" fill="#fff"/></svg></div>
+        <div class="vs-busy-t" id="vs-busy-t">Работаю…</div>
+        <div class="vs-busy-h" id="vs-busy-h"></div>
+        <div class="indet" aria-hidden="true"><span></span></div>
+      </div>
     </section>
   </div>
 </aside>
@@ -316,6 +434,32 @@
     <button type="button" class="btn" id="r-close">Закрыть</button>
   </div>
 </aside>
+
+<footer class="foot">
+  <div class="foot-in">
+    <span class="foot-brand"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lgf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3F63E0"/><stop offset="1" stop-color="#1E9AA5"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lgf)"/><circle class="r1" cx="16" cy="16" r="9" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="2"/><circle class="r2" cx="16" cy="16" r="4.5" fill="none" stroke="#fff" stroke-width="2"/><circle class="r3" cx="16" cy="16" r="1.6" fill="#fff"/></svg><span><b>JobHunt</b> — личный штаб поиска работы</span></span>
+    <span class="sp"></span>
+    <span><a href="https://github.com/Root010qwe" target="_blank" rel="noopener">gonov</a></span>
+    <span class="dot-sep">·</span>
+    <a href="https://github.com/Root010qwe/jobhunt" target="_blank" rel="noopener">Код на GitHub ↗</a>
+    <span class="dot-sep">·</span>
+    <span>Данные хранятся только на вашем компьютере</span>
+  </div>
+</footer>
+
+<div class="keys" id="keys" role="dialog" aria-label="Горячие клавиши" hidden>
+  <div class="keys-in">
+    <div class="keys-h"><b>Горячие клавиши</b><button type="button" class="mini ghost" id="keys-close">Закрыть</button></div>
+    <dl>
+      <dt><kbd>1</kbd>–<kbd>6</kbd></dt><dd>Переключить вкладку</dd>
+      <dt><kbd>/</kbd></dt><dd>Поиск на текущей вкладке</dd>
+      <dt><kbd>N</kbd></dt><dd>Новый отклик</dd>
+      <dt><kbd>T</kbd></dt><dd>Сменить тему</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Закрыть панель</dd>
+      <dt><kbd>?</kbd></dt><dd>Эта подсказка</dd>
+    </dl>
+  </div>
+</div>
 
 <div class="toast" id="toast" role="status" hidden></div>
 <script src="app.js"></script>

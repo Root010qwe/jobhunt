@@ -20,6 +20,7 @@ async function toTab(m) {
     $('#app').hidden = false;
     $('#app').textContent = `${a.company} — ${a.role}`;
     $('#st').textContent = 'Эта вакансия есть в трекере.';
+    $('#add').hidden = true;
   } else {
     $('#st').textContent = 'Вакансии нет в трекере — заполню профилем и письмом по шаблону, а при отправке заведу отклик.';
   }
@@ -42,4 +43,18 @@ $('#answer').onclick = async () => {
   $('#st').textContent = 'Отвечаю на вопросы — обычно до минуты. Окно можно закрыть.';
   const r = await toTab({ type: 'answer-now' });
   $('#st').textContent = r ? `Ответов вписано: ${r.n}. Проверьте подсвеченные поля.` : 'Не получилось — обновите страницу.';
+};
+
+// вакансия со страницы → в JobHunt; если она уже есть (например, с hh), ссылка привяжется к ней
+$('#add').onclick = async () => {
+  $('#st').textContent = 'Добавляю и оцениваю — до 30 секунд…';
+  const t = await tab();
+  const info = (await toTab({ type: 'page-info' })) || { url: t.url, title: t.title };
+  const r = await msg({ type: 'add-vacancy', payload: info });
+  if (!r.ok) { $('#st').textContent = 'Не получилось: ' + (r.error || 'JobHunt не ответил'); return; }
+  const v = r.data.vacancy, a = r.data.app;
+  $('#app').hidden = false;
+  $('#app').textContent = `${v.brand || v.company} — ${v.title}` + (v.fit != null ? ` · оценка ${v.fit}` : '');
+  $('#st').textContent = a ? `Уже в трекере (${a.status === 'ready' ? 'готово к подаче' : 'отклик есть'}). Дубля не будет.`
+    : (v.n_links > 1 ? 'Привязал к уже известной вакансии.' : 'Добавил в ленту.') + ' Откройте её в дашборде, чтобы собрать резюме.';
 };
