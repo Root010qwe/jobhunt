@@ -48,3 +48,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   })();
   return true;
 });
+
+// онбординг: сообщить дашборду, что расширение установлено
+const hello = () => fetch(API + '/api/extension/hello', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ version: chrome.runtime.getManifest().version }) }).catch(() => {});
+chrome.runtime.onInstalled.addListener(hello);
+chrome.runtime.onStartup.addListener(hello);

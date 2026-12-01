@@ -12,7 +12,7 @@ async function toTab(m) {
 
 (async () => {
   const ping = await msg({ type: 'ping' });
-  if (!ping.ok) { $('#st').innerHTML = 'JobHunt не запущен. Запустите <b>~/JobHunt/run.sh</b>.'; return; }
+  if (!ping.ok) { $('#st').innerHTML = 'JobHunt не запущен. В папке проекта выполните <b>./run.sh</b>.'; return; }
   const t = await tab();
   const r = await msg({ type: 'autofill', url: t.url });
   if (r.ok && r.data.app) {

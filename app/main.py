@@ -28,6 +28,37 @@ app.include_router(kb_api.router)
 # расширение браузера ходит с любых сайтов вакансий — API только на localhost
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
+
+@app.middleware("http")
+async def _seen_extension(request: Request, call_next):
+    """Запрос пришёл из расширения — значит, оно установлено (для онбординга)."""
+    if (request.headers.get("origin") or "").startswith("chrome-extension://") and not db.kv_get("extension_seen"):
+        db.kv_set("extension_seen", {"at": db.now()})
+    return await call_next(request)
+
+
+@app.post("/api/extension/hello")
+async def extension_hello(req: Request):
+    d = await req.json() if (await req.body()) else {}
+    db.kv_set("extension_seen", {"at": db.now(), "version": d.get("version", "")})
+    return {"ok": True}
+
+
+@app.get("/api/onboarding")
+def onboarding():
+    """Чек-лист первого запуска: что уже сделано."""
+    prof = db.kv_get("profile", {}) or {}
+    steps = {
+        "profile": bool(prof.get("first_name") and (prof.get("email") or prof.get("phone"))),
+        "search": bool(db.kv_get("search_profile")),
+        "resume": bool(db.one("SELECT id FROM resumes LIMIT 1")),
+        "extension": bool(db.kv_get("extension_seen")),
+        "crawl": bool(db.one("SELECT id FROM runs WHERE finished_at IS NOT NULL LIMIT 1")),
+        "ai": Path(ai.CLAUDE).exists(),
+    }
+    return {"steps": steps, "done": sum(steps.values()), "total": len(steps),
+            "extension_path": str(db.ROOT / "extension")}
+
 crawl_state = {"running": False, "last": None, "error": None}
 
 

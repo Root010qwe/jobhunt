@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="polish.css">
 <script src="fx.js"></script>
+<script src="onboard.js"></script>
 </head>
 <body>
 <div class="splash" id="splash" aria-hidden="true">
@@ -35,6 +36,7 @@
       <button role="tab" data-tab="prof" aria-selected="false">Профиль и бот</button>
     </div>
     <div class="nav-r">
+      <button type="button" class="onb-pill" id="onb-pill" hidden title="Начало работы"><span class="onb-ring"></span>Начало работы <b id="onb-pill-n"></b></button>
       <button type="button" class="icon-btn" id="keys-open" title="Горячие клавиши (?)" aria-label="Горячие клавиши">⌘</button>
       <button type="button" class="icon-btn theme" id="theme" aria-label="Тема"><span class="ic-auto">◐</span><span class="ic-light">☀</span><span class="ic-dark">☾</span></button>
       <a class="by" href="https://github.com/Root010qwe/jobhunt" target="_blank" rel="noopener">by <b>gonov</b></a>
@@ -256,7 +258,7 @@
     <ol class="steps">
       <li>Откройте в Chrome (или Arc, Dia, Яндекс Браузере) страницу <code>chrome://extensions</code>.</li>
       <li>Включите «Режим разработчика» и нажмите «Загрузить распакованное расширение».</li>
-      <li>Выберите папку <code>~/JobHunt/extension</code>.</li>
+      <li>Выберите папку <code class="ext-path">extension</code> внутри папки JobHunt.</li>
       <li>Нажмите «Откликнуться» у вакансии: откроется сайт, форма заполнится сама, резюме прикрепится. Вам остаётся проверить и отправить.</li>
     </ol>
   </section>
@@ -458,6 +460,25 @@
       <dt><kbd>Esc</kbd></dt><dd>Закрыть панель</dd>
       <dt><kbd>?</kbd></dt><dd>Эта подсказка</dd>
     </dl>
+  </div>
+</div>
+
+<div class="onb" id="onb" role="dialog" aria-modal="true" aria-labelledby="onb-h" hidden>
+  <div class="onb-in">
+    <div class="onb-head">
+      <div>
+        <h2 id="onb-h">Добро пожаловать в JobHunt</h2>
+        <p>Личный штаб поиска работы: бот находит вакансии и оценивает, насколько они вам подходят, ИИ собирает резюме и письмо под каждую, а расширение заполняет форму отклика на сайте. Всё хранится только на вашем компьютере.</p>
+      </div>
+      <button type="button" class="icon-btn" id="onb-close" aria-label="Закрыть">✕</button>
+    </div>
+    <div class="onb-prog"><span id="onb-bar"></span></div>
+    <div class="onb-count" id="onb-count"></div>
+    <ol class="onb-list" id="onb-list"></ol>
+    <div class="onb-foot">
+      <span class="hint">Хотите сначала посмотреть на примере? Запустите <code>./run.sh --demo</code>. Чек-лист всегда под кнопкой «Начало работы» в шапке.</span>
+      <button type="button" class="btn" id="onb-later">Позже</button>
+    </div>
   </div>
 </div>
 
